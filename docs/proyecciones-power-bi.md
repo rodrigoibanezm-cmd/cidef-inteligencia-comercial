@@ -4,7 +4,7 @@ Estado: diseño funcional y analítico aprobado conceptualmente; implementación
 
 ## 1. Objetivo y alcance
 
-Transformar el front de proyecciones de CIDEF en un monitor diario de evolución comercial, diagnóstico y pronóstico de cierre. Alcance inicial: tiendas propias, con navegación compañía → sucursal → vendedor y filtros de marca, familia y modelo. Mantener el proceso actual de captura y seguimiento de proyecciones; no sustituirlo ni modificar sus reglas por razones visuales. Mantener la última tabla consolidada del front actual como capacidad obligatoria; auditar sus columnas, totales, filtros y acciones antes de rediseñarla.
+Transformar el front de proyecciones de CIDEF en un monitor diario de evolución comercial, diagnóstico y pronóstico de cierre. Alcance inicial: tiendas propias, con navegación compañía → sucursal → vendedor y filtros de marca, familia y modelo. Mantener el proceso actual de captura y seguimiento de proyecciones; no sustituirlo ni modificar sus reglas por razones visuales. El mínimo obligatorio es conservar el 100% de la información, funcionalidades y acciones del front administrativo vigente, con la estética, densidad e interacción del HTML de referencia y mayor profundidad analítica. Mantener intacta la captura operativa. La matriz consolidada de todas las sucursales permanece al final de la pantalla en todos los monitores; no convertirla en una pestaña independiente.
 
 Preguntas obligatorias: ¿cuánto se ha facturado?, ¿cuánto se ha vendido incluyendo ENF?, ¿cómo vamos respecto al ritmo intrames?, ¿qué sucursal o vendedor mejora o se deteriora?, ¿por qué?, ¿cuánto esperamos facturar al cierre?, ¿qué riesgos u oportunidades requieren atención hoy?
 
@@ -44,13 +44,13 @@ KPI superiores: facturado, vendido, cierre estimado (rango), ritmo vs esperado; 
 
 ## 3. Exploración multidimensional
 
-Estado global único: período comercial, fecha de corte, sucursal(es), vendedor(es), marca(s), familia/modelo(s), métrica, granularidad y referencia histórica. Filtros multiselección, limpiar filtros, resumen visible de selección. Al seleccionar un elemento de gráfico/ranking, actualizar en forma coherente los demás componentes. El usuario puede navegar sin abrir una pantalla por tienda.
+Estado global único: año, mes comercial, semana comercial, fecha de corte, supervisor(es), sucursal(es), vendedor(es), marca(s), familia(s), modelo(s), versión(es), métrica, granularidad y referencia histórica. Filtros jerárquicos dependientes marca → familia → modelo → versión y supervisor → sucursal → vendedor; multiselección y combinación entre jerarquías. El mismo estado alimenta SALES, proyecciones, NV, ENF, FORUM, CRM y comparativos cuando la fuente soporta cada dimensión. Cuando no la soporta, identificar explícitamente la limitación; no simular un filtrado ni mostrar cifras globales como filtradas. Filtros multiselección, limpiar filtros, resumen visible de selección. Al seleccionar un elemento de gráfico/ranking, actualizar en forma coherente los demás componentes. El usuario puede navegar sin abrir una pantalla por tienda.
 
 Una dimensión no debe ocultar su contexto: en una comparación por sucursal, mantener el universo de sucursales y resaltar la seleccionada; un donut de mix conserva su denominador pertinente. Documentar excepciones de filtro explícitamente (como hace el HTML de referencia para segmentos, región y ranking). Los filtros locales no cambian silenciosamente el estado global. Mantener disponibles las tres modalidades: exploración libre, matriz consolidada y exploración guiada.
 
 ## 4. Matriz consolidada obligatoria
 
-Todas las sucursales en filas, visibles en el mismo contexto, con total compañía y vendedores desplegables dentro de cada sucursal. No exigir abrir sucursales individualmente para ver cifras. Primera columna fija; encabezado fijo cuando hay scroll; orden por cualquier métrica; selección de columnas y vistas rápidas; alineación numérica constante, incluso con datos faltantes. Mantener totales y universo de comparación; indicar si un filtro limita el universo.
+Todas las sucursales en filas hacia abajo, en una matriz permanente al final de cada monitor, con total compañía y vendedores desplegables dentro de cada sucursal. Nunca exigir cambiar de pestaña o abrir cada tienda para ver el listado. No exigir abrir sucursales individualmente para ver cifras. Primera columna fija; encabezado fijo cuando hay scroll; orden por cualquier métrica; selección de columnas y vistas rápidas; alineación numérica constante, incluso con datos faltantes. Mantener totales y universo de comparación; indicar si un filtro limita el universo.
 
 Vistas iniciales propuestas (no reemplazan columnas vigentes sin auditoría):
 
@@ -112,11 +112,11 @@ Deterioro: evaluar brecha acumulada, cambio de ritmo y calidad/volumen del flujo
 
 Pronóstico: estimar cierre inferior/central/superior por sucursal y filtros soportados; basar rangos en errores observados fuera de muestra, con cobertura nominal explícita cuando se calibre. Mantener piso de facturación observada bajo la misma definición (salvo ajustes/NC posteriores). No sumar de manera ingenua extremos de rangos individuales para calcular incertidumbre total; reconciliar totales centrales y estimar rango agregado. Mostrar evolución del pronóstico por corte, confianza/limitaciones y versión. En vendedores o modelos con poco volumen, usar referencia agregada identificada o no emitir pronóstico.
 
-## 8. Hallazgos del día y vistas inteligentes
+## 8. «Qué ver» — exploración guiada y alertas accionables
 
-Detectar automáticamente hasta 3–5 hallazgos relevantes por corte, positivos y negativos. No rellenar con alertas triviales cuando no exista evidencia. Clasificar por magnitud de desviación, impacto esperado en unidades, persistencia, capacidad de anticipación y suficiencia de evidencia. Calibrar criterios y umbrales retrospectivamente. Evitar repetición del mismo problema en varias alertas; agrupar causas relacionadas sin afirmar causalidad no probada.
+Componente principal visible en la pantalla inicial, con nombre «Qué ver». Detectar automáticamente hasta 3–5 hallazgos relevantes según el corte y los filtros activos, positivos y negativos. No rellenar con alertas triviales cuando no exista evidencia. Clasificar por magnitud de desviación, impacto esperado en unidades, persistencia, capacidad de anticipación y suficiencia de evidencia. Calibrar criterios y umbrales retrospectivamente. Evitar repetición del mismo problema en varias alertas; agrupar causas relacionadas sin afirmar causalidad no probada.
 
-Casos candidatos: caída anticipada de NV/cotizaciones; deterioro de conversión; acumulación ENF; aceleración marca/modelo en una sucursal; recuperación probable pese a baja facturación; concentración del riesgo en sucursales o vendedores; desacople entre ritmo propio y mercado. Mostrar números reales, comparador, corte y explicación verificable.
+Casos candidatos: caída anticipada de NV/cotizaciones; deterioro de conversión; acumulación ENF; aceleración marca/modelo en una sucursal; recuperación probable pese a baja facturación; concentración del riesgo en sucursales o vendedores; desacople entre ritmo propio y mercado. Mostrar qué ocurre, magnitud en unidades/porcentaje, comparador, corte, impacto y por qué merece atención. Cada hallazgo muestra los filtros/dimensiones asociados y una acción de selección; nunca limitarse a un texto explicativo.
 
 Contrato conceptual de hallazgo (no API existente):
 
@@ -131,6 +131,7 @@ Contrato conceptual de hallazgo (no API existente):
   "estimated_impact_units": null,
   "confidence": null,
   "view_state": {
+    "monitor": "commercial|projections|forum|products|management",
     "filters": {},
     "period": {},
     "primary_metric": "metric_id",
@@ -144,7 +145,41 @@ Contrato conceptual de hallazgo (no API existente):
 }
 ```
 
-Al pulsar un hallazgo, aplicar todo `view_state` en una sola operación: filtros, rango temporal, gráfico central, gráficos secundarios, matriz y resaltados. No navegar a una página aislada ni perder contexto. Permitir modificar filtros manualmente y volver al estado general. Mostrar estado activo y razón del hallazgo. El LLM puede redactar explicaciones a partir de evidencia calculada; no inventar cifras, rankings o causas. Preferir detección y cálculos deterministas para señales simples; no exigir LLM para renderizar o actualizar indicadores.
+Al pulsar un hallazgo, aplicar todo `view_state` en una sola operación: monitor especializado, filtros globales (incluidas jerarquías y multiselecciones), rango temporal, gráfico central, gráficos secundarios, dimensión de ranking, métricas, columnas/orden de matriz y resaltados. Los componentes deben mostrar exactamente la evidencia que motivó la alerta; mantener la matriz inferior en pantalla y ofrecer restablecimiento a la vista previa/general. Validar la compatibilidad de las dimensiones antes de ofrecer la alerta. No navegar a una página aislada ni perder contexto. Permitir modificar filtros manualmente y volver al estado general. Mostrar estado activo y razón del hallazgo. El LLM puede redactar explicaciones a partir de evidencia calculada; no inventar cifras, rankings o causas. Preferir detección y cálculos deterministas para señales simples; no exigir LLM para renderizar o actualizar indicadores.
+
+## 8.1 Monitores especializados y continuidad funcional
+
+El área superior cambia por monitor, no la matriz inferior. Mantener filtros globales, selección activa y «Qué ver» accesibles en todos.
+
+| Monitor | Información mínima y ampliaciones |
+|---|---|
+| Comercial | Facturado, vendido, ENF, meta, cumplimiento, esperado, brecha, evolución diaria/semanal/mensual, histórico comparable MoM/YoY y contexto RVM. |
+| Proyecciones | Evaluación de semana anterior, compromiso vigente, nueva proyección, cierre proyectado, cumplimiento, desviación, sesgo, precisión histórica y pronóstico estadístico/combinado con intervalo validado. |
+| FORUM | Cotizaciones, solicitudes, aprobaciones, precursados, cursados, UFI, otras financieras, penetración, evolución, desglose y conversión por cohorte cuando exista enlace certificado. Diferenciar flujos, stocks y unidades. |
+| Productos | Marca, familia, modelo, versión; mix, ranking, variación, conversión NV y desempeño histórico por producto. |
+| Gestión | Supervisor, sucursal, vendedor; dotación, productividad, CRM (asignados, trabajados, porcentaje, Won, Showroom), actividad y comparación. |
+
+Gráfico central dominante, KPI compactos, donuts de mix/participación, rankings con dimensión seleccionable, series comparativas y diagnósticos vinculados. Toda selección significativa puede cruzar filtros. No confundir un ranking de volúmenes con una tasa de conversión. Mantener densidad y profundidad equivalentes al HTML de referencia, no reemplazarlo por un conjunto reducido de tarjetas.
+
+### Inventario del front administrativo vigente (inspección de main, 2026-12-07)
+
+Fuente: `public/proyeccion-admin.html` del repositorio `cidef-inteligencia-comercial`. Mantener sus capacidades como piso de aceptación, aunque cambie la organización visual:
+
+- Ventas: facturados del mes, comparación contra proyección, brecha, ENF, desglose por marca, año y mes anteriores completos, comparación al corte, tendencias de cuatro meses al mismo corte y completos.
+- Proyección siguiente: facturado + ENF + proyección declarada, total potencial, referencias históricas y desglose por marca; ENF no se presenta como facturación realizada.
+- Proyecciones: unidades última semana, comparación semanal YoY y cuatro meses, evolución semanal del mes, proyección por tienda y marca.
+- Matriz: filas de todas las sucursales, dotación/vendedores desplegables; columnas fijas facturado/enviado y total vendido; grupos evaluación anterior (venta, proyección, brecha), compromiso previo (venta, proyección, ENF, brecha), nueva proyección (proyección, cierre proyectado), comercial (vendidos, F/D, entrada próxima semana), FORUM (cotizaciones, aprobados, precursados, UFI, penetración), CRM (asignados, trabajados, %, Won, Showroom), comparativos MoM/YoY (al corte y mes completo).
+- Resumen por vendedor: VIN, mes anterior, proyección, ENF, potencial, cotizaciones, aprobados, UFI, precursados, otros créditos.
+- Financiamiento compañía: cotizaciones, aprobados, UFI, otros créditos, precursados, tendencias y cortes correspondientes.
+- El código vigente contiene ajustes excepcionales de compromisos por sucursal para noviembre de 2026. No generalizarlos ni perder su significado al migrar; revisar su origen antes de reemplazarlos. No inventar distribución por vendedor o marca.
+
+Agregar a la matriz las vistas Predictibilidad y Productos y mantener las dimensiones actuales de Proyecciones, Comercial, FORUM, CRM y Comparativos. Mantener columnas configurables, filas alineadas, vendedores expandibles, totales y primera columna fija. Auditar las restantes acciones y rutas antes de implementar; este inventario de lectura no equivale a una prueba funcional completa.
+
+### Validación específica del pronóstico semanal
+
+El front actual documenta que el compromiso del lunes corresponde a facturación de martes a lunes siguiente. Usar esa ventana en todo backtest y no lunes–domingo. Comparar en las mismas sucursales/semanas: compromiso original del supervisor, NV nuevas y abiertas conocidas antes del inicio, NV con abono observadas al corte, referencia histórica y modelo combinado. Medir Pearson, WAPE fuera de muestra, sesgo y error en unidades; separar semanas normales y de cierre. Calibrar únicamente con semanas anteriores y medir aportación incremental de cada señal.
+
+Resultados exploratorios anteriores con lunes–domingo (NO aptos para publicación): 138 sucursal-semana, 1.004 proyectadas vs 845 facturadas, sesgo +18,8%; comparación de 49 observaciones entre supervisor y NV; evaluación temporal de 36 observaciones con WAPE supervisor 47,1%, NV 50,2%, NV con abono 52,0%, combinación de pesos iguales 44,7%. No tratarlos como conclusión definitiva: ventana incorrecta, cobertura parcial de tiendas y archivos NV, identidad NV no certificada. Recalcular con la semana operativa, resolver identidad y cobertura, probar calibración y documentar evidencia antes de activar un indicador predictivo productivo.
 
 ## 9. Secuencia de trabajo y restricciones
 
@@ -159,11 +194,13 @@ Al pulsar un hallazgo, aplicar todo `view_state` en una sola operación: filtros
 - Comparación visual con referencia: estética macOS, densidad alta, buena legibilidad, alineación y uso eficiente del espacio; modo claro/oscuro y adaptación móvil.
 - Matriz conserva funcionalidad vigente y permite ver todas las sucursales simultáneamente con desglose de vendedores, totales y columnas configurables.
 - KPI, gráficos y matriz concuerdan para igual corte/universo; excepciones de filtro visibles; selección cruzada coherente y reversible.
-- Un clic en hallazgo configura la vista analítica completa; cada hallazgo posee evidencia reproducible.
+- «Qué ver» genera hallazgos según la selección activa; un clic configura todos los filtros, monitor, gráficos y matriz en una vista reproducible que explica la evidencia. El usuario puede modificar y restablecer la selección.
+- Paridad del 100% con información y funcionalidades vigentes mediante inventario comparado, sin perder FORUM, CRM, comparativos, proyecciones ni matriz permanente. Las nuevas dimensiones funcionan transversalmente o declaran falta de soporte.
+- La profundidad visual y analítica debe igualar o superar al HTML de referencia: filtros jerárquicos, KPI, series, donuts, rankings, comparativos, diagnósticos y navegación cruzada; una maqueta reducida de tarjetas no satisface el requisito.
 - Facturado, ENF, vendido y etapas comerciales no presentan doble conteo; faltantes se muestran como tales.
 - Pronóstico y alertas validados temporalmente, con errores, cobertura y limitaciones documentados; no confundir proyección declarada con pronóstico.
 - No hay modificación de producción, repositorios o reglas de negocio fuera del alcance autorizado.
 
 ## 11. Estado y decisiones pendientes
 
-Este documento no constituye una auditoría del front vigente ni resultados estadísticos. Se inspeccionó el HTML de referencia (CSS, estructura, filtros, renderizado y hallazgos); no se verificó el front actual de proyecciones ni se ejecutaron consultas comerciales. Pendientes: inventario exacto de la tabla existente, disponibilidad de históricos por corte, definición operativa de bruto/neto, cobertura de enlaces entre fuentes, elección de variables, calibración de rangos/índices/alertas. Los ejemplos de distribución y ventanas son candidatos de diseño, no resultados ni contratos de producción. No iniciar implementación hasta resolver las dependencias analíticas correspondientes.
+Actualización 2026-12-07: se inspeccionó el HTML de referencia y el código del front administrativo vigente en main; se incorporan su inventario mínimo y los requisitos aprobados de paridad, monitores, filtros, matriz y «Qué ver». La paridad funcional aún requiere verificación de rutas y acciones. La reconstrucción histórica NV ya está persistida en PostgreSQL como investigación no certificada; falta resolver identidad y cambio de universo el 9 de noviembre. Los resultados predictivos exploratorios requieren recalcular la semana martes–lunes antes de mostrarlos. Pendientes: cobertura temporal por fuente, semántica bruto/neto, enlaces entre fuentes, calibración de rangos/índices/alertas, soporte dimensional P1/P2. Se puede diseñar el prototipo visual sin publicar métricas no validadas ni alterar el front operativo; los datos productivos quedan condicionados a sus contratos. No hay implementación ni despliegue del nuevo front.
