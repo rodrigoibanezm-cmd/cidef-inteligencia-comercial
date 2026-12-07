@@ -8,6 +8,7 @@
 - No modificar infraestructura, workflows de producción, bases de datos, tablas ni usuarios sin autorización explícita.
 - Staging comparte el PostgreSQL productivo. Evitar escrituras de prueba: los ingresos, ediciones y eliminaciones desde staging pueden afectar datos productivos.
 - Antes de proponer o ejecutar cambios en proyecciones, leer `docs/PROYECCIONES-STATE.md` y verificar las rutas y workflows actuales.
+- Para el rediseño del dashboard de proyecciones, leer también `docs/proyecciones-power-bi.md`: especificación visual, funcional y analítica; las hipótesis predictivas requieren validación antes de implementar.
 
 ## Control obligatorio previo a implementar (Codex)
 
