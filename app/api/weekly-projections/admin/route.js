@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../lib/db.js';
+import { withP1Mcp, callP1 } from '../../../../lib/p1-client.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,8 +54,16 @@ export async function GET(request) {
     if(!/^\d{4}-\d{2}-\d{2}$/.test(requestedCutoff)) throw new Error('cutoff_date must use YYYY-MM-DD');
     const cutoffDate=requestedCutoff;
     const historyFrom=shiftYear(monthStart(cutoffDate),-1);
+    // P1 owns commercial recognition, including dates that differ from accounting.
+    // RAW is used only to enrich the certified invoice, never to decide its date.
+    const work=await withP1Mcp(client=>callP1(client,'data_query',{
+      run_id:'projection-admin-'+crypto.randomUUID(),source:'SALES',action:'data_fetch',
+      arguments:{filters:{commercial_universe:'OWN_STORES',date_from:historyFrom,date_to:cutoffDate}}
+    }));
+    if(work?.dataset!=='SALES_WORK'||work?.grain!=='RECOGNIZED_SALE'||work?.quality?.validation?.valid!==true||
+       !Array.isArray(work.rows)||work.rows.length!==work.size?.filtered_n)throw Error('INCOMPLETE_CERTIFIED_SALES');
     const salesRaw=await sql`
-      SELECT DISTINCT ON (date_trunc('month', (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END)), upper(trim(v.nro_vin_chasis)))
+      SELECT DISTINCT ON (upper(trim(v.nro_vin_chasis)), coalesce(v.nro_factura,v.factura))
         upper(trim(v.nro_vin_chasis)) vin,
         (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END)::text fecha_venta,
         sm.sucursal_id::text sucursal_id,
@@ -117,16 +126,26 @@ export async function GET(request) {
       LEFT JOIN marcas_master_v01 ma ON ma.marca_id=mo.marca_id
       WHERE btrim(v.categoria_cliente)='Cliente General'
         AND nullif(trim(v.nro_vin_chasis),'') IS NOT NULL
-        AND (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END) BETWEEN ${historyFrom}::date AND ${cutoffDate}::date
+        AND (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END) BETWEEN ${historyFrom}::date AND CURRENT_DATE
         AND lower(coalesce(trim(v.desc_sucursal_vta),'')) <> 'casa matriz'
-      ORDER BY date_trunc('month', (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END)), upper(trim(v.nro_vin_chasis)), (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END) DESC
+      ORDER BY upper(trim(v.nro_vin_chasis)), coalesce(v.nro_factura,v.factura), (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$' THEN DATE '1899-12-30' + trim(v.fecha_factura::text)::integer ELSE nullif(trim(v.fecha_factura::text),'')::date END) DESC
     `;
-    // Retain existing latest-invoice-per-VIN measures, but count historic
-    // full months independently so later invoices cannot erase an earlier VIN.
-    const monthlySales=salesRaw.map(r=>({...r,fecha_venta:normalizeDate(r.fecha_venta)}));
-    const latestByVin=new Map();
-    for(const row of monthlySales)latestByVin.set(row.vin,row);
-    const all=[...latestByVin.values()];
+    const invoiceKey=(vin,invoice)=>JSON.stringify([vin,String(invoice??'').trim()]);
+    const rawByInvoice=new Map(salesRaw.map(row=>[invoiceKey(row.vin,row.factura),row]));
+    const certified=work.rows.map(row=>{
+      if(!row.vin||!row.store_id||row.quantity!==1||row.sale_date<historyFrom||row.sale_date>cutoffDate)
+        throw Error('INVALID_CERTIFIED_SALES_ROW');
+      const raw=rawByInvoice.get(invoiceKey(row.vin,row.invoice));
+      return {...raw,vin:row.vin,factura:row.invoice,fecha_venta:row.sale_date,
+        sucursal_id:String(row.store_id),sucursal:row.store_label,
+        persona_id:row.seller_id==null?null:String(row.seller_id),
+        vendedor:raw?.vendedor??null,
+        vendedor_nombre:raw?.persona_id!=null&&String(raw.persona_id)===String(row.seller_id)?raw.vendedor_nombre:'Sin vendedor identificado',
+        entidad_financiera:row.financial_entity,
+        marca:String(row.brand_id)==='89'?'FOTON':String(row.brand_id)==='71'?'DONGFENG':raw?.marca??'Sin marca'};
+    });
+    if(new Set(certified.map(row=>row.vin)).size!==certified.length)throw Error('DUPLICATE_CERTIFIED_SALES');
+    const all=certified, monthlySales=certified;
     const cuts=[['M-4',shiftMonth(cutoffDate,-4)],['M-3',shiftMonth(cutoffDate,-3)],['M-2',shiftMonth(cutoffDate,-2)],['M-1',shiftMonth(cutoffDate,-1)],['CURRENT',cutoffDate],['YOY',shiftYear(cutoffDate,-1)]];
     const periods=cuts.map(([label,date])=>{
       const period=periodSnapshot(all,date,label,storeId,label==='YOY');
