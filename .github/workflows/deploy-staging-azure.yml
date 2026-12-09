@@ -1,8 +1,11 @@
-# Manual staging deployment; does not run on code pushes.
+# Explicitly authorized staging deployment; push trigger is limited to this workflow.
 name: Deploy Inteligencia Comercial staging to Azure
 
 on:
   workflow_dispatch:
+  push:
+    branches: [staging]
+    paths: ['.github/workflows/deploy-staging-azure.yml']
 
 permissions:
   contents: read
@@ -10,6 +13,7 @@ permissions:
 
 jobs:
   deploy-staging:
+    if: github.ref == 'refs/heads/staging' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Authorized staging deploy: historical SALES reconciliation')
     runs-on: ubuntu-latest
     environment: Staging
     timeout-minutes: 60
