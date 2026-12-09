@@ -56,12 +56,31 @@ export async function GET(request) {
     const historyFrom=shiftYear(monthStart(cutoffDate),-1);
     // P1 owns commercial recognition, including dates that differ from accounting.
     // RAW is used only to enrich the certified invoice, never to decide its date.
-    const work=await withP1Mcp(client=>callP1(client,'data_query',{
-      run_id:'projection-admin-'+crypto.randomUUID(),source:'SALES',action:'data_fetch',
-      arguments:{filters:{commercial_universe:'OWN_STORES',date_from:historyFrom,date_to:cutoffDate}}
-    }));
-    if(work?.dataset!=='SALES_WORK'||work?.grain!=='RECOGNIZED_SALE'||work?.quality?.validation?.valid!==true||
-       !Array.isArray(work.rows)||work.rows.length!==work.size?.filtered_n)throw Error('INCOMPLETE_CERTIFIED_SALES');
+    // Recognize each month at its own cutoff, not at the latest historical cutoff.
+    const monthEnd=date=>ymd(new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7)),0)));
+    const historicalDates=[cutoffDate,shiftYear(cutoffDate,-1),
+      ...[-4,-3,-2,-1].map(delta=>shiftMonth(cutoffDate,delta)),
+      ...[-4,-3,-2,-1].map(delta=>shiftMonth(minusDays(plusDays(weekStart,7),1),delta))];
+    const periodsToFetch=[...new Set(historicalDates.map(monthStart))].sort();
+    const runId='projection-admin-'+crypto.randomUUID();
+    const certifiedRows=await withP1Mcp(async client=>{
+      const rows=[];
+      for(const from of periodsToFetch){
+        const end=monthEnd(from),to=end<cutoffDate?end:cutoffDate;
+        if(from>to)continue;
+        const work=await callP1(client,'data_query',{
+          run_id:runId,source:'SALES',action:'data_fetch',
+          arguments:{filters:{commercial_universe:'OWN_STORES',date_from:from,date_to:to}}
+        });
+        if(work?.dataset!=='SALES_WORK'||work?.grain!=='RECOGNIZED_SALE'||work?.quality?.validation?.valid!==true||
+           !Array.isArray(work.rows)||work.rows.length!==work.size?.filtered_n||
+           work.rows.some(row=>!row.vin||row.sale_date<from||row.sale_date>to)||
+           new Set(work.rows.map(row=>row.vin)).size!==work.rows.length)
+          throw Error('INCOMPLETE_CERTIFIED_SALES: '+from);
+        rows.push(...work.rows);
+      }
+      return rows;
+    });
     const salesRaw=await sql`
       SELECT DISTINCT ON (upper(trim(v.nro_vin_chasis)), coalesce(v.nro_factura,v.factura))
         upper(trim(v.nro_vin_chasis)) vin,
@@ -132,7 +151,7 @@ export async function GET(request) {
     `;
     const invoiceKey=(vin,invoice)=>JSON.stringify([vin,String(invoice??'').trim()]);
     const rawByInvoice=new Map(salesRaw.map(row=>[invoiceKey(row.vin,row.factura),row]));
-    const certified=work.rows.map(row=>{
+    const certified=certifiedRows.map(row=>{
       if(!row.vin||!row.store_id||row.quantity!==1||row.sale_date<historyFrom||row.sale_date>cutoffDate)
         throw Error('INVALID_CERTIFIED_SALES_ROW');
       const raw=rawByInvoice.get(invoiceKey(row.vin,row.invoice));
@@ -144,7 +163,7 @@ export async function GET(request) {
         entidad_financiera:row.financial_entity,
         marca:String(row.brand_id)==='89'?'FOTON':String(row.brand_id)==='71'?'DONGFENG':raw?.marca??'Sin marca'};
     });
-    if(new Set(certified.map(row=>row.vin)).size!==certified.length)throw Error('DUPLICATE_CERTIFIED_SALES');
+    if(new Set(certified.map(row=>JSON.stringify([row.fecha_venta.slice(0,7),row.vin]))).size!==certified.length)throw Error('DUPLICATE_CERTIFIED_SALES');
     const all=certified, monthlySales=certified;
     const cuts=[['M-4',shiftMonth(cutoffDate,-4)],['M-3',shiftMonth(cutoffDate,-3)],['M-2',shiftMonth(cutoffDate,-2)],['M-1',shiftMonth(cutoffDate,-1)],['CURRENT',cutoffDate],['YOY',shiftYear(cutoffDate,-1)]];
     const periods=cuts.map(([label,date])=>{
