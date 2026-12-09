@@ -513,7 +513,7 @@ async function getCrmSnapshot(cutoffDate, branches, sellerData, jobId) {
     return new Date(day+'T00:00:00'+(offset||'+00:00')).toISOString();
   };
   async function observe(query) {
-    const r=await rpc('tools/call',{name:'data_observe',arguments:{run_id:'weekly-crm-'+jobId,query,refresh:true}});
+    const r=await rpc('tools/call',{name:'data_query',arguments:{run_id:'weekly-crm-'+jobId,action:'EXECUTE',endpoint:'observe',arguments:{query,refresh:true}}});
     let data=r.structuredContent||JSON.parse(r.content.find(x=>x.type==='text').text);
     if(data.text&&typeof data.text==='string')data=JSON.parse(data.text);
     if(data.status!=='SUCCESS'||!data.complete||!Array.isArray(data.records))throw Error('Incomplete CRM '+query.object_name);
