@@ -212,6 +212,28 @@ async function dailyTables(period, cutoff_date, env, origin, requested_cutoff_da
       dealers: { dataset: work.dataset, evidence_id: dealerEvidence.evidence_id, version: work.version, filters: work.filters, run_id } } });
 }
 
+// Official monthly targets: independent of the sales snapshot and its daily cutoff.
+async function withMonthlyTargets(data, period) {
+  const run_id=randomUUID();
+  try {
+    const [detail,total]=await withP1Mcp(async client=>[
+      await callP1(client,'data_query',{run_id,source:'TARGETS',action:'data_fetch',arguments:{source:'TARGETS',filters:{month:period}}}),
+      await callP1(client,'data_query',{run_id,source:'TARGETS',request:{measure:'VIN_TARGET',time:{period}}})
+    ]);
+    if(detail?.dataset!=='TARGETS_WORK'||detail.grain!=='MONTH_X_STORE'||!Array.isArray(detail.rows)||
+       detail.size?.filtered_n!==detail.rows.length||detail.quality?.validation?.unique_month_store!==true||
+       total?.authority!=='P1_CERTIFIED'||total.status!=='CERTIFIED'||total.temporal?.period_identity!==period||
+       detail.rows.some(row=>row.month!==period||!/^\d+$/.test(String(row.store_id))||!Number.isSafeInteger(row.target_vin)||row.target_vin<0)||
+       new Set(detail.rows.map(row=>String(row.store_id))).size!==detail.rows.length||
+       detail.rows.reduce((n,row)=>n+row.target_vin,0)!==total.payload?.value) throw new Error('TARGETS_P1_PARITY_FAILED');
+    return {...data,targets:{status:'CERTIFIED',period,total:total.payload.value,evidence_id:total.evidence_id,
+      stores:detail.rows.map(row=>({store_id:String(row.store_id),target_vin:row.target_vin}))}};
+  } catch(error) {
+    // A missing target must not hide certified sales or be interpreted as zero.
+    return {...data,targets:{status:'UNAVAILABLE',period,total:null,stores:[]}};
+  }
+}
+
 async function sqlReadMonthly(sql, env, period, cutoff_date) {
   return sql.query(`WITH latest AS (
     SELECT cutoff_date,generation_id FROM monthly_close_tracking_snapshots s
@@ -245,7 +267,7 @@ export async function GET(request) {
             AND dimension='COMPANY' AND dimension_id='CLOSING_DAILY'
           ORDER BY cutoff_date DESC,generated_at DESC LIMIT 1`, [env, period+'-01', effectiveCut]);
         if (!cached.length) return bad('CLOSING_DAILY_SNAPSHOT_NOT_FOUND', 404);
-        return NextResponse.json({...cached[0].detail,requested_cutoff_date:cutoff_date});
+        return NextResponse.json(await withMonthlyTargets({...cached[0].detail,requested_cutoff_date:cutoff_date},period));
       }
       const calculated = await dailyTables(period, effectiveCut, env, new URL(request.url).origin, cutoff_date);
       if (!calculated.ok) return calculated;
@@ -259,7 +281,7 @@ export async function GET(request) {
           'COMPANY','CLOSING_DAILY',$6::jsonb,$7::jsonb,$8)`,
         [env,period+'-01',effectiveCut,stamp,randomUUID(),JSON.stringify({detail:data}),
          JSON.stringify(data.sources||{}),VERSION]);
-      return NextResponse.json(data);
+      return NextResponse.json(await withMonthlyTargets(data,period));
     }
     const rows = await sqlReadMonthly(db(), env, period, cutoff_date);
     if (!rows.length) return bad('SNAPSHOT_NOT_FOUND', 404);
