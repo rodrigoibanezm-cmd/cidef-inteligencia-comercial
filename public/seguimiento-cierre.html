@@ -31,7 +31,7 @@ let closingSnapshot=null,closingMessage='Consultando ventas diarias…',closingE
 const OCTOBER_GOALS=Object.freeze({'Plaza Norte':40,'Plaza Oeste':40,'Plaza Vespucio':45,'Bellavista':50,'Concepción':32,'Plaza Sur':47,'Costanera':23,'Pajaritos':35,'Plaza Egaña':30,'Antofagasta':41,'Vicuña Mackenna':25,'Las Condes':10,'La Florida':7,'Quilín':12,'Plaza Alameda':25});
 const OCTOBER_NC=Object.freeze({'antofagasta':1,'concepcion':1,'plaza vespucio':2,'plaza alameda':1,'plaza norte':2,'plaza oeste':1,'plaza sur':1});
 const ncFor=(name,period)=>period==='2026-10'?(OCTOBER_NC[goalName(name)]||0):0;
-const closingDays=['2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31'];
+const shortDay=day=>new Intl.DateTimeFormat('es-CL',{weekday:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 function goalName(value){
  const name=String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\b(cidef|sucursal)\b/g,'').replace(/\s+/g,' ').trim().replace(/^mall /,'');
  return ({'cenco costanera':'costanera','cenco florida':'la florida','paseo quilin':'quilin','alameda':'plaza alameda'})[name]||name;
@@ -84,13 +84,13 @@ function renderClosing(){
  const data=closingSnapshot,goals=goalsById();
  $('#closingCards').innerHTML=hero('stores','Tiendas Propias',true)+hero('dealers','Dealers · Sell-in',false);
  const unmatched=data?.period==='2026-10'&&selected().period==='2026-10'?Object.keys(OCTOBER_GOALS).filter(label=>![...names].some(([id,name])=>goals.has(id)&&goalName(name)===goalName(label))):[];
- slot.innerHTML='<div class="message'+(closingError?' error':'')+'" role="status" aria-live="polite">'+esc(closingMessage)+'</div>'+(data?'<div class="data-note">Ventas del período '+esc(data.period)+' · corte '+esc(dateLabel(data.cutoff_date))+'. Lunes: acumulado hasta el 26 inclusive.</div>'+closingTable(data.stores,true,data.period)+closingTable(data.dealers,false,data.period)+(unmatched.length?'<p class="data-note">Metas sin correspondencia única en el catálogo: '+esc(unmatched.join(', '))+'.</p>':''):'');
+ slot.innerHTML='<div class="message'+(closingError?' error':'')+'" role="status" aria-live="polite">'+esc(closingMessage)+'</div>'+(data?'<div class="data-note">Ventas del período '+esc(data.period)+' · corte '+esc(dateLabel(data.cutoff_date))+'. Acumulado base hasta '+esc(dateLabel(data.monday_date))+'.</div>'+closingTable(data.stores,true,data.period)+closingTable(data.dealers,false,data.period)+(unmatched.length?'<p class="data-note">Metas sin correspondencia única en el catálogo: '+esc(unmatched.join(', '))+'.</p>':''):'');
 }
 async function loadClosing(input,refresh=false){
  const request=++closingRequest;closingMessage='Consultando ventas diarias…';closingError=false;renderClosing();
  try{
   const data=await json(API+'?'+new URLSearchParams({...input,view:'daily',...(refresh?{refresh:'1'}:{})}));
-  if(![data.summary?.stores,data.summary?.dealers].every(s=>s&&['total','foton','dongfeng','unidentified'].every(k=>finite(s[k])))||data.period!==input.period||data.cutoff_date!==input.cutoff_date||![data.stores,data.dealers].every(rows=>Array.isArray(rows)&&rows.every(row=>row.id!=null&&typeof row.name==='string'&&Array.isArray(row.daily))))throw Error('Respuesta de ventas diarias inválida.');
+  if(![data.summary?.stores,data.summary?.dealers].every(s=>s&&['total','foton','dongfeng','unidentified'].every(k=>finite(s[k])))||data.period!==input.period||data.requested_cutoff_date!==input.cutoff_date||data.cutoff_date>input.cutoff_date||![data.stores,data.dealers].every(rows=>Array.isArray(rows)&&rows.every(row=>row.id!=null&&typeof row.name==='string'&&Array.isArray(row.daily))))throw Error('Respuesta de ventas diarias inválida.');
   if(request!==closingRequest)return;
   closingSnapshot=data;closingMessage='Ventas diarias consultadas.';closingError=false;
  }catch(error){if(request!==closingRequest)return;closingMessage=(error.message==='PROJECTIONS_SNAPSHOT_NOT_FOUND'?'No hay un snapshot de Proyecciones disponible para el corte solicitado.':error.message)+(closingSnapshot?' Se conservan las ventas anteriores, con su período y corte indicados.':'');closingError=true}
@@ -151,9 +151,9 @@ document.addEventListener('click',event=>{
 function hero(channel,title,isStore){
  const data=closingSnapshot,summary=data?.summary?.[channel],rows=data?.[channel]||[],meta=isStore&&data?.period==='2026-10'?462:null;
  const sum=field=>{const values=rows.map(field);return data&&values.every(finite)?values.reduce((a,b)=>a+b,0):null};
- const days=[{label:'Lun 26 · Acumulado',value:sum(row=>row.monday)},...closingDays.map((date,i)=>({label:['Mar 27','Mié 28','Jue 29','Vie 30','Sáb 31'][i],value:!data||date>data.cutoff_date?null:sum(row=>row.daily.find(d=>d.date===date)?.value)}))];
+ const days=data?[{label:shortDay(data.monday_date)+' · Acumulado',value:sum(row=>row.monday)},...(rows[0]?.daily||[]).map(({date})=>({label:shortDay(date),value:date>data.cutoff_date?null:sum(row=>row.daily.find(d=>d.date===date)?.value)}))]:[];
  let accumulated=0;
- const curve=days.map((day,i)=>{accumulated=finite(accumulated)&&finite(day.value)?accumulated+day.value:null;return {label:i===0?'Lun 26':day.label,value:accumulated}});
+ const curve=days.map((day,i)=>{accumulated=finite(accumulated)&&finite(day.value)?accumulated+day.value:null;return {label:day.label,value:accumulated}});
  const additions=isStore?'<div class="closing-brands"><span>FORUM · Cotizaciones: <strong>'+fmt(summary?.forum?.cotizaciones)+'</strong></span><span>Precursadas: <strong>'+fmt(summary?.forum?.precursadas)+'</strong></span></div>'+(summary?.forum?.precurse_snapshot_date?'<div class="data-note">Precursadas · snapshot '+esc(dateLabel(summary.forum.precurse_snapshot_date))+'</div>':''):'';
  const metrics=[['Ventas',summary?.total],['Meta',meta],['Brecha',finite(summary?.total)&&finite(meta)?summary.total-meta:null]];
  const nc=isStore&&data?.period==='2026-10'?9:0;
