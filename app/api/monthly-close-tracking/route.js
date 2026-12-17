@@ -29,29 +29,29 @@ function dates({ period, cutoff_date }) {
   return { period, cutoff_date };
 }
 
-// Presentation only: reuse the saved Proyecciones detail and the Dealers identity.
-// Monthly dealer snapshots cannot supply daily dates; fetch their existing SALES_WORK fields.
-async function dailyTables(period, cutoff_date, env, origin) {
+const dayShift = (day, delta) => { const d = new Date(day+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+delta); return d.toISOString().slice(0,10); };
+const localToday = () => new Intl.DateTimeFormat('en-CA',{timeZone:TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+function dailyCut(period, requested) {
+  if (requested.slice(0,7)!==period || requested>localToday()) invalid('INVALID_DAILY_CUT');
+  const cutoff = requested===localToday()?dayShift(requested,-1):requested;
+  if (cutoff.slice(0,7)!==period) invalid('NO_CERTIFIED_DAY_IN_PERIOD');
+  return cutoff;
+}
+// Daily SALES evidence comes from P1; operational projections retain their existing endpoints.
+async function dailyTables(period, cutoff_date, env, origin, requested_cutoff_date) {
   if (env !== 'staging') return bad('STAGING_ONLY', 403);
-  if (period !== '2026-10' || cutoff_date < '2026-10-26' || cutoff_date > '2026-10-31')
-    invalid('UNSUPPORTED_DAILY_CUT');
+  const firstDay=period+'-01';
+  const weekStart=dayShift(requested_cutoff_date,-((new Date(requested_cutoff_date+'T00:00:00Z').getUTCDay()+6)%7));
+  const mondayDate=weekStart<firstDay?firstDay:weekStart;
+  const dailyDates=Array.from({length:6},(_,i)=>dayShift(mondayDate,i+1)).filter(day=>day.slice(0,7)===period);
   const response = await getBranches(), catalog = await response.json();
   if (!response.ok || catalog?.ok !== true || !Array.isArray(catalog.sucursales) || !catalog.sucursales.length)
     throw new Error('INCOMPLETE_STORE_CATALOG');
   const sql = db();
   const saved = await sql.query(`SELECT payload, updated_at::text FROM weekly_projection_results
     WHERE week_start=$1::date AND cutoff_date=$2::date AND environment=$3 AND scope_key='COMPANY'`,
-  ['2026-10-26', cutoff_date, env]);
-  if (!saved.length) return bad('PROJECTIONS_SNAPSHOT_NOT_FOUND', 404);
-  const sales = saved[0].payload?.admin?.sales_mtd;
-  if (saved.length !== 1 || sales?.date_from !== '2026-10-01' || sales?.cutoff_date !== cutoff_date ||
-      !Array.isArray(sales.details) || sales.total_units !== sales.details.length)
-    throw new Error('INCOMPLETE_PROJECTIONS_DETAIL');
-  const names = await sql.query(`SELECT to_jsonb(g) AS item FROM dealer_groups g
-    WHERE EXISTS (SELECT 1 FROM dealer_monthly_sellin_snapshots s
-      WHERE s.period=$1 AND s.dealer_group_id::text=COALESCE(to_jsonb(g)->>'dealer_group_id',to_jsonb(g)->>'id')
-      GROUP BY s.dealer_group_id
-      HAVING SUM(COALESCE(s.foton_units,0)+COALESCE(s.dongfeng_units,0))>0)`, ['2026-09']);
+  [weekStart, cutoff_date, env]);
+  const names = await sql.query('SELECT to_jsonb(g) AS item FROM dealer_groups g');
   const dealerCatalog = names.map(({ item }) => ({ id: String(item.dealer_group_id ?? item.id ?? ''),
     name: item.nombre_canonico ?? item.nombre ?? item.name }));
   const stores = catalog.sucursales.map(s => ({ id: String(s.sucursal_id ?? ''), name: s.nombre_canonico }));
@@ -59,60 +59,34 @@ async function dailyTables(period, cutoff_date, env, origin) {
     if (!entries.length || entries.some(r => !/^\d+$/.test(r.id) || typeof r.name !== 'string' || !r.name.trim()) ||
         new Set(entries.map(r => r.id)).size !== entries.length) throw new Error('INVALID_DAILY_CATALOG');
     return new Map(entries.map(r => [r.id, { ...r, monday: 0,
-      daily: Array.from({ length: 5 }, (_, i) => ({ date: '2026-10-' + (27 + i),
-        value: '2026-10-' + (27 + i) <= cutoff_date ? 0 : null })), total: 0 }]));
+      daily: dailyDates.map(date => ({ date, value: date <= cutoff_date ? 0 : null })), total: 0 }]));
   };
   const own = index(stores), dealers = dealerCatalog.length ? index(dealerCatalog) : new Map();
   const add = (map, id, name, day) => {
-    if (typeof day !== 'string' || !/^2026-10-(0[1-9]|[12][0-9]|3[01])$/.test(day) || day > cutoff_date)
+    if (typeof day !== 'string' || day.slice(0,7)!==period || day > cutoff_date)
       throw new Error('INVALID_DAILY_SALE_DATE');
     if (!map.has(id)) {
       if (!/^\d+$/.test(id) || typeof name !== 'string' || !name.trim()) throw new Error('UNRESOLVED_DAILY_IDENTITY');
       map.set(id, index([{ id, name }]).get(id));
     }
     const row = map.get(id);
-    if (day <= '2026-10-26') row.monday++;
+    if (day <= mondayDate) row.monday++;
     else row.daily.find(d => d.date === day).value++;
     row.total++;
   };
-  for (const sale of sales.details) add(own, String(sale.sucursal_id ?? ''), sale.sucursal, sale.fecha_venta);
-  // Already grouped from certified brand IDs by Proyecciones; no second OWN_STORES fetch.
-  const brands = saved[0].payload.admin.brand_indicators?.sales;
-  const units = value => Number.isSafeInteger(value) && value >= 0;
-  if (brands?.source !== 'SALES P1' || brands.source_dataset !== 'SALES_WORK' || brands.cutoff !== cutoff_date ||
-      !Array.isArray(brands.evidence_ids) || !brands.evidence_ids.length ||
-      ![brands.company, brands.foton, brands.dongfeng].every(units) ||
-      brands.company !== sales.total_units || brands.foton + brands.dongfeng > brands.company)
-    throw new Error('INCOMPLETE_OR_INCOMPATIBLE_STORE_BRANDS');
-  const summary = { stores: { total: brands.company, foton: brands.foton, dongfeng: brands.dongfeng,
-    unidentified: brands.company - brands.foton - brands.dongfeng },
-    dealers: { total: 0, foton: 0, dongfeng: 0, unidentified: 0 } };
-  const uniqueVins = rows => {
-    const vins = rows.map(row => String(row.vin ?? '').trim().toUpperCase()).filter(Boolean);
-    if (new Set(vins).size !== vins.length) throw new Error('DUPLICATE_SALES_VIN');
-  };
-  uniqueVins(sales.details);
-  const run_id = randomUUID();
-  const [work, ownWork] = await withP1Mcp(client => Promise.all([
-    callP1(client, 'data_fetch', { run_id, source: 'SALES',
-      filters: { commercial_universe: 'DEALERS', date_from: '2026-10-01', date_to: cutoff_date },
-      fields: ['vin', 'sale_date', 'dealer_group_id', 'brand_id', 'model_id'] }),
-    callP1(client, 'data_fetch', { run_id, source: 'SALES',
-      filters: { commercial_universe: 'OWN_STORES', date_from: '2026-10-01', date_to: cutoff_date },
-      fields: ['vin', 'sale_date', 'brand_id', 'model_id'] }),
-  ]));
-  if (work?.source !== 'SALES' || work.dataset !== 'SALES_WORK' || work.grain !== 'RECOGNIZED_SALE' ||
-      !Array.isArray(work.rows) || work.size?.filtered_n !== work.rows.length)
-    throw new Error('INCOMPLETE_DEALER_DETAIL');
-  uniqueVins(work.rows);
-  if (ownWork?.source !== 'SALES' || ownWork.dataset !== 'SALES_WORK' ||
-      ownWork.grain !== 'RECOGNIZED_SALE' || !Array.isArray(ownWork.rows) ||
-      ownWork.size?.filtered_n !== ownWork.rows.length || ownWork.rows.length !== sales.details.length)
-    throw new Error('INCOMPLETE_STORE_MODEL_DETAIL');
-  uniqueVins(ownWork.rows);
-  const savedVins = new Set(sales.details.map(row => String(row.vin).trim().toUpperCase()));
-  if (ownWork.rows.some(row => !savedVins.has(String(row.vin).trim().toUpperCase())))
-    throw new Error('STORE_MODEL_SNAPSHOT_PARITY_FAILED');
+  const summary={stores:{total:0,foton:0,dongfeng:0,unidentified:0},dealers:{total:0,foton:0,dongfeng:0,unidentified:0}};
+  const run_id=randomUUID();
+  const [work,ownWork,dealerEvidence,ownEvidence]=await withP1Mcp(async client=>{
+    const fetchRows=(universe,id)=>callP1(client,'data_query',{run_id,source:'SALES',action:'data_fetch',arguments:{source:'SALES',filters:{commercial_universe:universe,date_from:firstDay,date_to:cutoff_date},fields:['vin','sale_date',id,'brand_id','model_id']}});
+    const observe=universe=>callP1(client,'data_query',{run_id,source:'SALES',request:{measure:'VIN_SALES',time:{period,cutoff:cutoff_date},filters:{commercial_universe:universe}}});
+    return [await fetchRows('DEALERS','dealer_group_id'),await fetchRows('OWN_STORES','store_id'),await observe('DEALERS'),await observe('OWN_STORES')];
+  });
+  for (const [detail,evidence] of [[work,dealerEvidence],[ownWork,ownEvidence]]) {
+    if(detail?.source!=='SALES'||detail.dataset!=='SALES_WORK'||detail.grain!=='RECOGNIZED_SALE'||!Array.isArray(detail.rows)||detail.size?.filtered_n!==detail.rows.length) throw new Error('INCOMPLETE_SALES_DETAIL');
+    const vins=detail.rows.map(row=>String(row.vin??'').trim().toUpperCase());
+    if(vins.some(v=>!v)||new Set(vins).size!==vins.length) throw new Error('DUPLICATE_OR_MISSING_SALES_VIN');
+    if(evidence?.authority!=='P1_CERTIFIED'||evidence.status!=='CERTIFIED'||evidence.temporal?.cutoff!==cutoff_date||evidence.payload?.value!==detail.rows.length) throw new Error('SALES_P1_PARITY_FAILED');
+  }
   const catalogRows = await sql.query(`SELECT m.modelo_id::text, m.marca_id::text, m.nombre_canonico AS modelo,
     m.familia, ma.nombre_canonico AS marca
     FROM modelos_master_v01 m JOIN marcas_master_v01 ma USING (marca_id)
@@ -121,7 +95,12 @@ async function dailyTables(period, cutoff_date, env, origin) {
   const groups = new Map();
   const group = (channel, brandId, modelId) => {
     const model = catalogByModel.get(String(modelId ?? ''));
-    if (!model || model.marca_id !== String(brandId)) throw new Error('UNRESOLVED_MODEL_CATALOG');
+    brandId=String(brandId??'');
+    if(!model||model.marca_id!==brandId||!model.familia){
+      const key=channel+':unresolved:'+brandId;
+      if(!groups.has(key))groups.set(key,{channel,modelo_id:null,marca_id:brandId,marca:brandId==='89'?'Foton':brandId==='71'?'Dongfeng':'Sin identificar',modelo:'Sin identificar',familia:'Sin identificar',ventas:0,proyeccion:0,enviado_no_facturado:0,total:0});
+      return groups.get(key);
+    }
     // Foton's COMERCIAL family includes both mini trucks and passenger vehicles.
     const family = brandId === '89' ? (
       ['28','332','435','228','426'].includes(String(modelId)) ? 'PICKUP' :
@@ -134,37 +113,21 @@ async function dailyTables(period, cutoff_date, env, origin) {
       modelo: model.modelo, familia: family, ventas: 0, proyeccion: 0, enviado_no_facturado: 0, total: 0 });
     return groups.get(key);
   };
-  const ownBrandByVin = new Map(ownWork.rows.map(sale =>
-    [String(sale.vin).trim().toUpperCase(), String(sale.brand_id ?? '')]));
-  const storeBrands = new Map();
-  for (const sale of sales.details) {
-    const id = String(sale.sucursal_id);
-    if (!storeBrands.has(id)) storeBrands.set(id, { foton: 0, dongfeng: 0 });
-    const brand = ownBrandByVin.get(String(sale.vin).trim().toUpperCase());
-    if (brand === '89') storeBrands.get(id).foton++;
-    else if (brand === '71') storeBrands.get(id).dongfeng++;
-  }
-  for (const sale of ownWork.rows) group('OWN_STORES', sale.brand_id, sale.model_id).ventas++;
-  for (const sale of work.rows) {
-    if (dealers.has(String(sale.dealer_group_id ?? ''))) group('DEALERS', sale.brand_id, sale.model_id).ventas++;
-  }
-  for (const sale of work.rows) {
-    const id = String(sale.dealer_group_id ?? 0);
-    if (!/^\d+$/.test(id)) throw new Error('UNRESOLVED_DAILY_IDENTITY');
-    // October sales cannot expand the universe of dealers active in September.
-    if (dealers.has(id)) {
-      add(dealers, id, dealers.get(id).name, sale.sale_date);
-      const brand = String(sale.brand_id ?? '');
-      summary.dealers.total++;
-      const bucket = brand === '89' ? 'foton' : brand === '71' ? 'dongfeng' : 'unidentified';
-      summary.dealers[bucket]++;
-      dealers.get(id)[bucket] = (dealers.get(id)[bucket] || 0) + 1;
+  for(const [detail,map,channel,key,idField] of [[ownWork,own,'OWN_STORES','stores','store_id'],[work,dealers,'DEALERS','dealers','dealer_group_id']]){
+    for(const sale of detail.rows){
+      const id=String(sale[idField]??'0');
+      add(map,id,map.get(id)?.name||(id==='0'?'Sin identificar':'ID '+id),sale.sale_date);
+      const brand=String(sale.brand_id??'');
+      const bucket=brand==='89'?'foton':brand==='71'?'dongfeng':'unidentified';
+      summary[key].total++;summary[key][bucket]++;
+      map.get(id)[bucket]=(map.get(id)[bucket]||0)+1;
+      group(channel,brand,sale.model_id).ventas++;
     }
   }
   // Same live endpoint and aggregation used by weekly-projections/results.
   const projected = new Map(await Promise.all(catalog.sucursales.map(async store => {
     const sid = String(store.sucursal_id);
-    const response = await getProjections(new Request(`${origin}/api/weekly-projections/projections?sucursal_id=${encodeURIComponent(sid)}&week_start=2026-10-26`));
+    const response = await getProjections(new Request(`${origin}/api/weekly-projections/projections?sucursal_id=${encodeURIComponent(sid)}&week_start=${weekStart}`));
     const data = await response.json();
     if (!response.ok || data?.ok !== true || !Array.isArray(data.projections))
       throw new Error(data?.error || 'INCOMPLETE_LIVE_PROJECTIONS');
@@ -180,7 +143,7 @@ async function dailyTables(period, cutoff_date, env, origin) {
   const today = entryDay.format(new Date());
   const sent = new Map(await Promise.all(catalog.sucursales.map(async store => {
     const sid = String(store.sucursal_id);
-    const response = await getNotInvoiced(new Request(`${origin}/api/weekly-projections/not-invoiced?sucursal_id=${encodeURIComponent(sid)}&week_start=2026-10-26`));
+    const response = await getNotInvoiced(new Request(`${origin}/api/weekly-projections/not-invoiced?sucursal_id=${encodeURIComponent(sid)}&week_start=${weekStart}`));
     const data = await response.json();
     if (!response.ok || data?.ok !== true || !Array.isArray(data.items))
       throw new Error(data?.error || 'INCOMPLETE_SENT_NOT_INVOICED');
@@ -196,7 +159,7 @@ async function dailyTables(period, cutoff_date, env, origin) {
     }, 0)];
   })));
   for (const row of groups.values()) row.total = row.ventas + row.proyeccion + row.enviado_no_facturado;
-  const finance = saved[0].payload.companyFinance;
+  const finance = saved[0]?.payload?.companyFinance;
   const storeFinance = new Map((finance?.stores || []).map(row => [String(row.sucursal_id), row]));
   const currentFinance = finance?.periods?.find(row => row.label === 'CURRENT');
   // Admin has approvals and UFI executed, but no unambiguous CURSE indicator.
@@ -206,8 +169,8 @@ async function dailyTables(period, cutoff_date, env, origin) {
     const source = storeFinance.get(row.id);
     row.sucursal_id = row.id;
     row.sales = row.total;
-    row.foton = storeBrands.get(row.id)?.foton || 0;
-    row.dongfeng = storeBrands.get(row.id)?.dongfeng || 0;
+    row.foton = row.foton || 0;
+    row.dongfeng = row.dongfeng || 0;
     if (row.foton + row.dongfeng > row.sales) throw new Error('INVALID_STORE_BRAND_TOTAL');
     row.projected_units = projected.get(row.id) || 0;
     row.sent_not_invoiced_units = sent.get(row.id) || 0;
@@ -242,11 +205,11 @@ async function dailyTables(period, cutoff_date, env, origin) {
   summary.stores.forum = forum(currentFinance ? Number(currentFinance.cotizaciones || 0) : null,
     finance?.precurse ? Number(finance.precurse.value || 0) : null);
   return NextResponse.json({ ok: true, environment: env, period, cutoff_date,
-    monday_date: '2026-10-26', daily_basis: 'SALE_DATE_AT_CUTOFF',
+    requested_cutoff_date, monday_date: mondayDate, daily_basis: 'SALE_DATE_AT_CUTOFF',
     stores: [...own.values()], dealers: [...dealers.values()], summary,
-    sources: { stores: { table: 'weekly_projection_results', updated_at: saved[0].updated_at,
+    sources: { stores: { dataset: ownWork.dataset, evidence_id: ownEvidence.evidence_id, updated_at: saved[0]?.updated_at ?? null,
       sent_not_invoiced_date: today, sent_not_invoiced_timezone: TIMEZONE },
-      dealers: { dataset: work.dataset, version: work.version, filters: work.filters, run_id } } });
+      dealers: { dataset: work.dataset, evidence_id: dealerEvidence.evidence_id, version: work.version, filters: work.filters, run_id } } });
 }
 
 async function sqlReadMonthly(sql, env, period, cutoff_date) {
@@ -273,27 +236,28 @@ export async function GET(request) {
     const env = environment();
     if (params.get('view') === 'daily') {
       if (env !== 'staging') return bad('STAGING_ONLY', 403);
+      const effectiveCut = dailyCut(period, cutoff_date);
       const sql = db();
       if (params.get('refresh') !== '1') {
         const cached = await sql.query(`SELECT payload->'detail' AS detail
           FROM monthly_close_tracking_snapshots
-          WHERE environment=$1 AND period=$2::date AND cutoff_date<=$3::date
+          WHERE environment=$1 AND period=$2::date AND cutoff_date=$3::date
             AND dimension='COMPANY' AND dimension_id='CLOSING_DAILY'
-          ORDER BY cutoff_date DESC,generated_at DESC LIMIT 1`, [env, period+'-01', cutoff_date]);
+          ORDER BY cutoff_date DESC,generated_at DESC LIMIT 1`, [env, period+'-01', effectiveCut]);
         if (!cached.length) return bad('CLOSING_DAILY_SNAPSHOT_NOT_FOUND', 404);
-        return NextResponse.json(cached[0].detail);
+        return NextResponse.json({...cached[0].detail,requested_cutoff_date:cutoff_date});
       }
-      const calculated = await dailyTables(period, cutoff_date, env, new URL(request.url).origin);
+      const calculated = await dailyTables(period, effectiveCut, env, new URL(request.url).origin, cutoff_date);
       if (!calculated.ok) return calculated;
       const data = await calculated.json();
       // Independent immutable daily generation: refreshing projections cannot erase it.
-      const stamp = cutoff_date+'T12:00:00-03:00';
+      const stamp = effectiveCut+'T12:00:00Z';
       await sql.query(`INSERT INTO monthly_close_tracking_snapshots
         (environment,period,cutoff_date,cutoff_at,cutoff_timezone,generation_id,
          dimension,dimension_id,payload,sources,engine_version)
         VALUES ($1,$2::date,$3::date,$4::timestamptz,'America/Santiago',$5::uuid,
           'COMPANY','CLOSING_DAILY',$6::jsonb,$7::jsonb,$8)`,
-        [env,period+'-01',cutoff_date,stamp,randomUUID(),JSON.stringify({detail:data}),
+        [env,period+'-01',effectiveCut,stamp,randomUUID(),JSON.stringify({detail:data}),
          JSON.stringify(data.sources||{}),VERSION]);
       return NextResponse.json(data);
     }
