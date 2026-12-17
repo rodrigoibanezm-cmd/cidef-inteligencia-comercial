@@ -85,7 +85,7 @@ async function dailyTables(period, cutoff_date, env, origin, requested_cutoff_da
     if(detail?.source!=='SALES'||detail.dataset!=='SALES_WORK'||detail.grain!=='RECOGNIZED_SALE'||!Array.isArray(detail.rows)||detail.size?.filtered_n!==detail.rows.length) throw new Error('INCOMPLETE_SALES_DETAIL');
     const vins=detail.rows.map(row=>String(row.vin??'').trim().toUpperCase());
     if(vins.some(v=>!v)||new Set(vins).size!==vins.length) throw new Error('DUPLICATE_OR_MISSING_SALES_VIN');
-    if(evidence?.authority!=='P1_CERTIFIED'||evidence.status!=='CERTIFIED'||evidence.temporal?.cutoff!==cutoff_date||evidence.payload?.value!==detail.rows.length) throw new Error('SALES_P1_PARITY_FAILED');
+    if(evidence?.authority!=='P1_CERTIFIED'||evidence.status!=='CERTIFIED'||evidence.temporal?.cutoff!==cutoff_date||evidence.payload?.observed_value!==detail.rows.length) throw new Error('SALES_P1_PARITY_FAILED');
   }
   const catalogRows = await sql.query(`SELECT m.modelo_id::text, m.marca_id::text, m.nombre_canonico AS modelo,
     m.familia, ma.nombre_canonico AS marca
