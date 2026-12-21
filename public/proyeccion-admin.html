@@ -99,7 +99,7 @@
 #byStore .store-finance-table tbody tr.store-finance-total td.matrix-next{background:#c9e7d0!important}
 #byStore .store-finance-table tbody td.num.matrix-target,#byStore .store-finance-table tbody td.num.matrix-current,#byStore .store-finance-table tbody td.num.matrix-next{ text-align:center }
 #byStore .store-finance-table .matrix-fd-value{display:inline-block;font-size:0.9em;font-weight:500;color:#34465e;background:rgba(255,255,255,.55);padding:2px 5px;border-radius:9px;white-space:nowrap}
-#byStore .store-finance-table tbody td.matrix-target.weekly-gap-negative{color:#a62d29;font-weight:700}
+#byStore .store-finance-table tbody td.matrix-target .weekly-gap-negative{color:#a62d29;font-weight:700}
 
 /* Matrix-specific overrides: preserve the approved weekly color bands. */
 #byStore .store-finance-table td.num{text-align:center!important}
@@ -132,7 +132,7 @@ let adjacentProjections=[];
 const matrixColumns=[
  ['current','currentSold','Venta'],['current','projection','Proyección'],['current','sent','Enviado no fact.'],['current','currentGap','Brecha'],
  ['next','nextProjection','Proyección'],['next','nextEntry','Cierre proyectado'],
- ['target','monthlyTarget','Meta'],['target','targetGap','Brecha'],
+ ['target','monthlyTarget','Meta'],['target','targetSales','Venta actual /<br>cierre proyectado'],['target','targetGap','Faltantes actual /<br>proyectado'],
  ['commercial','sold','Vendidos'],['commercial','soldFD','F / D'],['commercial','entryNext','Entrada próx. semana'],
  ['forum','quotes','Cotizaciones'],['forum','approved','Aprobados'],['forum','precurse','Precursados'],['forum','curse','UFI ejecutadas'],['forum','penetration','Penetración'],
  ['crm','assigned','Leads asignados'],['crm','worked','Leads trabajados'],['crm','workedPct','% leads trabajados'],['crm','wins','Won'],['crm','showroom','Leads Showroom'],
@@ -291,8 +291,9 @@ function renderStoreFinanceTable(rows,sentRows){
   const value=values[key]??null;
   const splitTotal=key==='prevSoldFD'?values.prevSold:key==='soldFD'?values.sold:null;
   const splitMissing=(key==='prevSoldFD'&&!prevSalesAvailable)||(splitTotal!=null&&Number(splitTotal)!==Number(values[pair?.[0]]||0)+Number(values[pair?.[1]]||0));
-  const display=(key==='penetration'||key==='workedPct')?(value==null?'—':Math.round(value)+'%'):pair?(splitMissing?'—':'<span class="matrix-fd-value">'+numeric(values[pair[0]]||0)+' / '+numeric(values[pair[1]]||0)+'</span>'):numeric(value);
-  const cls='num matrix-'+group+(key==='nextEntry'?' matrix-entry':'')+(pair?' matrix-fd':'')+(['gap','currentGap','targetGap'].includes(key)&&value<0?' weekly-gap-negative':'')+(index===0||['prevProjected','gap','sent','entryNext'].includes(key)?' matrix-divider':'');
+  const formatTargetPair=(values,shortfall)=>values.map((v,i)=>{const number=numeric(v),content=i===1?'<strong>'+number+'</strong>':number;return shortfall&&v>0?'<span class="weekly-gap-negative">'+content+'</span>':content;}).join(' / ');
+  const display=(key==='targetSales'||key==='targetGap')?(value==null?'—':formatTargetPair(value,key==='targetGap')):(key==='penetration'||key==='workedPct')?(value==null?'—':Math.round(value)+'%'):pair?(splitMissing?'—':'<span class="matrix-fd-value">'+numeric(values[pair[0]]||0)+' / '+numeric(values[pair[1]]||0)+'</span>'):numeric(value);
+  const cls='num matrix-'+group+(key==='nextEntry'?' matrix-entry':'')+(pair?' matrix-fd':'')+(['gap','currentGap'].includes(key)&&value<0?' weekly-gap-negative':'')+(index===0||['prevProjected','gap','sent','entryNext'].includes(key)?' matrix-divider':'');
   const brandMetric=['prevSold','currentSold','prevProjected','projection','nextProjection','sold','sent'].includes(key);
   const f=Number(values[key+'Foton']||0),d=Number(values[key+'Dfm']||0);
   const tooltip=brandMetric&&value!=null&&Number(value)===f+d?' title="Foton: '+f+' | Dongfeng: '+d+'"':'';
@@ -314,10 +315,11 @@ function renderStoreFinanceTable(rows,sentRows){
  const nextEntry=(invoiced,t)=>Number(invoiced??0)+Number(t.sent??0)+Number(t.nextProjection??0);
   const monthlyTargets=new Map((payload.monthly_targets||[]).map(r=>[String(r.sucursal_id),r.meta_vin]));
   const targetFor=id=>monthlyTargets.get(id)??null;
-  const targetMetrics=(target,projected)=>({monthlyTarget:target,targetGap:target==null?null:projected-target});
+  const targetMetrics=(target,actual,projected)=>({monthlyTarget:target,targetSales:[actual,projected],targetGap:target==null?null:[target-actual,target-projected]});
  const dataCells=(t,store,seller=false)=>{
-  const projected=nextEntry(seller?t.sold:comparisonData.get(store.id)?.total_units??t.sold,t);
-   const extras={...comparisons(store,Boolean(seller)),...forumMeasures(store,seller),...crmMeasures(store,seller),nextEntry:projected,...targetMetrics(seller?null:targetFor(store.id),projected)};
+  const invoiced=seller?t.sold:comparisonData.get(store.id)?.total_units??t.sold;
+   const actual=soldTotal(invoiced??0,t.sent??0),projected=nextEntry(invoiced,t);
+   const extras={...comparisons(store,Boolean(seller)),...forumMeasures(store,seller),...crmMeasures(store,seller),nextEntry:projected,...targetMetrics(seller?null:targetFor(store.id),actual,projected)};
   return matrixColumns.map((col,i)=>cell(t,col[1],col[0],i,extras)).join('');
  };
  const totals={};const lines=[];
@@ -343,7 +345,7 @@ function renderStoreFinanceTable(rows,sentRows){
  const selectedTargets=[...stores.keys()].map(targetFor);
   const monthlyTarget=selectedTargets.length&&selectedTargets.every(v=>v!=null)?selectedTargets.reduce((sum,v)=>sum+v,0):null;
   const projectedTotal=nextEntry(companyComparison.compareSold,totals);
-  const sumExtras={...companyComparison,nextEntry:projectedTotal,...targetMetrics(monthlyTarget,projectedTotal),...crmMetrics(crmTotal),quotes:companyForum.cotizaciones??null,
+  const sumExtras={...companyComparison,nextEntry:projectedTotal,...targetMetrics(monthlyTarget,soldTotal(companyComparison.compareSold??0,totals.sent??0),projectedTotal),...crmMetrics(crmTotal),quotes:companyForum.cotizaciones??null,
   approved:companyForum.aprobados??null,precurse:companyFinanceData?.precurse?.value??null,curse:totals.forumFinanced??0,penetration:penetration(totals.forumFinanced??0,totals.sold??0)};
  lines.push('<tr class="store-finance-total"><td>Total tiendas</td>'+
   '<td class="matrix-fixed matrix-fixed-current num">'+soldPair(companyComparison.compareSold,totals.sent??0)+'</td>'+
@@ -363,7 +365,7 @@ function renderStoreFinanceTable(rows,sentRows){
  ];
  const overview='<div class="store-domain-overview">'+kpis.map(([key,label,description,value])=>
   '<button class="store-domain-kpi" type="button" data-domain-tab="'+key+'"><span>'+label+'</span><strong>'+value+'</strong><small>'+description+'</small></button>').join('')+'</div>';
- $('#byStore').innerHTML=overview+tabs+'<div class="store-finance-scroll"><table class="store-finance-table"><thead><tr class="store-finance-groups"><th rowspan="2">Tienda / vendedor</th><th rowspan="2" class="matrix-fixed matrix-fixed-current">Facturado /<br>enviado</th><th rowspan="2" class="matrix-fixed matrix-fixed-sold">Total<br>vendido</th><th rowspan="2" class="matrix-fixed matrix-fixed-prior">Mes anterior<br><span class="matrix-history-key">C / T</span></th><th rowspan="2" class="matrix-fixed matrix-fixed-yoy">Año anterior<br><span class="matrix-history-key">C / T</span></th>'+groupHeads+'</tr><tr>'+matrixColumns.map((c,i)=>'<th class="matrix-'+c[0]+(c[1].endsWith('FD')?' matrix-fd':'')+(i===0||['prevProjected','gap','sent','entryNext','nextProjection'].includes(c[1])?' matrix-divider':'')+'">'+c[2]+'</th>').join('')+'</tr></thead><tbody>'+lines.join('')+'</tbody></table></div><div class="muted seller-footnote">'+(currentSalesAvailable?'Brecha compromiso = venta del período − proyección.':'Venta del compromiso anterior no disponible en el histórico del mes seleccionado.')+' Cierre proyectado = facturado + enviado no facturado + nueva proyección. Brecha meta = cierre proyectado − meta mensual. Indicadores sin fuente disponible se muestran como —.</div><div class="muted matrix-history-legend">C = al corte · T = total mes</div>';
+ $('#byStore').innerHTML=overview+tabs+'<div class="store-finance-scroll"><table class="store-finance-table"><thead><tr class="store-finance-groups"><th rowspan="2">Tienda / vendedor</th><th rowspan="2" class="matrix-fixed matrix-fixed-current">Facturado /<br>enviado</th><th rowspan="2" class="matrix-fixed matrix-fixed-sold">Total<br>vendido</th><th rowspan="2" class="matrix-fixed matrix-fixed-prior">Mes anterior<br><span class="matrix-history-key">C / T</span></th><th rowspan="2" class="matrix-fixed matrix-fixed-yoy">Año anterior<br><span class="matrix-history-key">C / T</span></th>'+groupHeads+'</tr><tr>'+matrixColumns.map((c,i)=>'<th class="matrix-'+c[0]+(c[1].endsWith('FD')?' matrix-fd':'')+(i===0||['prevProjected','gap','sent','entryNext','nextProjection'].includes(c[1])?' matrix-divider':'')+'">'+c[2]+'</th>').join('')+'</tr></thead><tbody>'+lines.join('')+'</tbody></table></div><div class="muted seller-footnote">'+(currentSalesAvailable?'Brecha compromiso = venta del período − proyección.':'Venta del compromiso anterior no disponible en el histórico del mes seleccionado.')+' Cierre proyectado = facturado + enviado no facturado + nueva proyección. Faltantes actual = meta − total vendido; faltantes proyectados = meta − cierre proyectado. Valores negativos indican superávit. Indicadores sin fuente disponible se muestran como —.</div><div class="muted matrix-history-legend">C = al corte · T = total mes</div>';
  applyStoreDomain();
 }
 function sellerKey(value){return String(value||'Sin vendedor').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase()}
