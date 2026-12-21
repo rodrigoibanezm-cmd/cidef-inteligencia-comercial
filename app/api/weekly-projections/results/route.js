@@ -400,9 +400,9 @@ export async function GET(request) {
         AND (x.sent_at AT TIME ZONE 'America/Santiago')::date <= ${shipmentCutoff}::date
         AND (x.status='PENDING' OR x.resolved_at IS NOT NULL)
     `;
-    const pendingAtStart = weekStart => sentHistory.reduce((total, x) =>
-      x.week_start === weekStart && x.sent_date <= weekStart &&
-      (x.resolved_date ? x.resolved_date > weekStart : x.status === 'PENDING')
+    const pendingAt = (weekStart, asOf = weekStart) => sentHistory.reduce((total, x) =>
+      x.week_start === weekStart && x.sent_date <= asOf &&
+      (x.resolved_date ? x.resolved_date > asOf : x.status === 'PENDING')
         ? total + Number(x.units || 0) : total, 0);
     payload.weekly_overview = [];
     let startDate = month + '-01';
@@ -417,14 +417,18 @@ export async function GET(request) {
       const target = i === 1 ? null : targetsByWeek.get(previousClose.toISOString().slice(0, 10)) ?? null;
       const billed = observed ? exit - entry : null;
       const priorCutoff = previousClose.toISOString().slice(0, 10);
-      const sentUnits = i === 1 ? 0 : priorCutoff <= shipmentCutoff ? pendingAtStart(priorCutoff) : null;
+      const sentUnits = i === 1 ? 0 : priorCutoff <= shipmentCutoff ? pendingAt(priorCutoff) : null;
       const sold = sentUnits == null ? null : entry + sentUnits;
+      // Compare the commitment with billed units plus pending shipments of this closing week.
+      const closeDate = close.toISOString().slice(0, 10);
+      const sentAsOf = to < shipmentCutoff ? to : shipmentCutoff;
+      const soldWeek = observed ? billed + pendingAt(closeDate, sentAsOf) : null;
       payload.weekly_overview.push({
         label: 'S' + i, from, to, entry: observed ? entry : null, exit,
         weekly_sales: billed, invoiced_units: billed, invoiced_start_units: entry,
         sent_not_invoiced_units: sentUnits,
-        sold_units: sold, projection: target,
-        gap: billed !== null && target !== null ? billed - target : null,
+        sold_units: sold, sold_week_units: soldWeek, projection: target,
+        gap: soldWeek !== null && target !== null ? soldWeek - target : null,
         status: !observed ? 'pending' : to <= cutoffDate ? 'closed' : 'partial',
       });
       const next = new Date(to + 'T12:00:00Z');
