@@ -581,8 +581,35 @@ async function getCrmSnapshot(cutoffDate, branches, sellerData, jobId) {
   return {stores,sellers,unresolvedLeads,unresolvedWins};
 }
 
-async function performRefresh(weekStart, cutoffDate, origin, job, env) {
-    const branches = await call(getBranches, `${origin}/api/weekly-projections/sucursales`);
+// Structured, monotonic timings for the existing refresh; parallel intervals overlap.
+function createRefreshTimer(job, env) {
+  const origin = performance.now();
+  return async function timed(stage, action) {
+    const start = performance.now();
+    let status = 'completed';
+    try {
+      return await action();
+    } catch (error) {
+      status = 'failed';
+      throw error;
+    } finally {
+      console.info(JSON.stringify({
+        event: 'weekly_projection_refresh_timing',
+        job_id: job.job_id,
+        environment: env,
+        week_start: job.week_start,
+        cutoff_date: job.cutoff_date,
+        stage,
+        status,
+        offset_ms: Math.round(start - origin),
+        duration_ms: Math.round(performance.now() - start),
+      }));
+    }
+  };
+}
+
+async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
+    const branches = await timed('branches', () => call(getBranches, `${origin}/api/weekly-projections/sucursales`));
     if (!Array.isArray(branches.sucursales) || !branches.sucursales.length) throw new Error('No se recibieron tiendas para calcular los resultados');
     const rows = [];
     const scopeIds = branches.sucursales.map(store => String(store.sucursal_id));
@@ -594,14 +621,14 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
     const previousMonday = new Date(previousMonthCutoff+'T12:00:00Z');
     previousMonday.setUTCDate(previousMonday.getUTCDate()-((previousMonday.getUTCDay()+6)%7));
     const previousWeekStart = previousMonday.toISOString().slice(0,10);
-    const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin] = await Promise.all([
-      call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`),
-      call(getCompanyFinance, `${origin}/api/weekly-projections/company-finance?cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`),
-      call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${cutoffDate}`),
-      getPrecurseBundle(),
-      call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`),
-      call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`),
-    ]);
+    const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin] = await timed('parallel_sources', () => Promise.all([
+      timed('sales_current', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('company_finance', () => call(getCompanyFinance, `${origin}/api/weekly-projections/company-finance?cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('forum_sellers', () => call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${cutoffDate}`)),
+      timed('forum_precurse', () => getPrecurseBundle()),
+      timed('sales_previous_cut', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('sales_previous_full_month', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`)),
+    ]));
     requireAdmin(companyAdmin, 'COMPANY');
     requireFinance(companyFinance, 'COMPANY');
     requireArray(sellerData.aliases, 'SELLER_ALIASES');
@@ -610,11 +637,12 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
     if (!companyAdmin.scopes || !companyFinance.scopes || !previousFullMonthAdmin.scopes) throw new Error('Incomplete grouped store results');
 
     let crm=null;
-    try { crm=await getCrmSnapshot(cutoffDate,branches.sucursales,sellerData,job.job_id); } catch(error) { console.error('CRM snapshot unavailable:',error.message); }
-    const brandIndicators = await getP1BrandIndicators(period, cutoffDate, scopeIds, job.job_id);
+    try { crm=await timed('crm', () => getCrmSnapshot(cutoffDate,branches.sucursales,sellerData,job.job_id)); } catch(error) { console.error('CRM snapshot unavailable:',error.message); }
+    const brandIndicators = await timed('brand_indicators', () => getP1BrandIndicators(period, cutoffDate, scopeIds, job.job_id));
     companyAdmin.brand_indicators = brandIndicators.company;
     companyFinance.brand_indicators = brandIndicators.company;
 
+    await timed('assemble_results', async () => {
     const precurseCompany = precurseBundle.company;
     const precurseStoreMembers = new Map(
       precurseBundle.dimensions.STORE.payload.members.map(member => [String(member.member_id), member]),
@@ -634,7 +662,7 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
 
     // Persist a compact model/family breakdown alongside the existing snapshot.
     // The detailed live projection and pending-shipment endpoints remain unchanged.
-    const productRows = await db().query(`
+    const productRows = await timed('product_breakdown_query', () => db().query(`
       SELECT kind, sucursal_id::text, modelo_id::text, marca_id::text, marca, modelo, familia,
              SUM(units)::bigint AS units
       FROM (
@@ -656,7 +684,7 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
       ) detail
       GROUP BY kind,sucursal_id,modelo_id,marca_id,marca,modelo,familia
       ORDER BY sucursal_id,kind,marca,modelo
-    `, [weekStart]);
+    `, [weekStart]));
     const breakdown = productRows.map(row => ({ kind: row.kind, sucursal_id: String(row.sucursal_id),
       modelo_id: String(row.modelo_id), marca_id: String(row.marca_id), marca: row.marca,
       modelo: row.modelo, familia: row.familia, units: Number(row.units) }));
@@ -678,6 +706,7 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
     companyAdmin.sales_mtd.details = companyAdmin.sales_mtd.details.map(({ vin, sucursal_id, sucursal, vendedor, persona_id, vendedor_nombre, entidad_financiera, fecha_venta, marca }) => ({ vin, sucursal_id, sucursal, vendedor, persona_id, vendedor_nombre, entidad_financiera, fecha_venta, marca }));
     rows.push(resultRow({ weekStart, cutoffDate, env, dimension: 'COMPANY', scopeKey: 'COMPANY', payload: { admin: companyAdmin, companyFinance } }));
 
+    await timed('assemble_stores', async () => {
     job.totalStores = branches.sucursales.length;
     await snapshots.update(weekStart, cutoffDate, env, job);
     let completedStores = 0;
@@ -730,7 +759,9 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env) {
       await snapshots.update(weekStart, cutoffDate, env, job);
     }
 
-    return snapshots.publish(weekStart, cutoffDate, env, job, rows);
+    });
+    });
+    return timed('publish_snapshot', () => snapshots.publish(weekStart, cutoffDate, env, job, rows));
 }
 
 export async function POST(request) {
@@ -756,7 +787,8 @@ export async function POST(request) {
     }, 30_000);
     heartbeat.unref?.();
     const origin = new URL(request.url).origin;
-    return NextResponse.json(await performRefresh(weekStart, cutoffDate, origin, job, env));
+    const timed = createRefreshTimer(job, env);
+    return NextResponse.json(await timed('refresh_total', () => performRefresh(weekStart, cutoffDate, origin, job, env, timed)));
   } catch (error) {
     console.error(error);
     if (job) {
