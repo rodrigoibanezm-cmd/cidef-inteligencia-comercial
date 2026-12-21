@@ -352,6 +352,15 @@ export async function GET(request) {
     payload.summary = { total_units: sum(projections, 'projected_units'), sent_not_invoiced_units: sum(sent, 'units') };
     // Weekly overview from the existing certified SALES VIN dates and saved Monday projections.
     const month = cutoffDate.slice(0, 7), first = new Date(month + '-01T12:00:00Z');
+    // Monthly targets are live official store-level data, not a weekly snapshot.
+    payload.monthly_targets = await sql`
+      SELECT sucursal_id, MAX(meta_vin)::int AS meta_vin
+      FROM public.ventas_metas_mensuales
+      WHERE mes=${month + '-01'}::date
+        AND (${storeId}::text IS NULL OR sucursal_id=${storeId}::text)
+      GROUP BY sucursal_id
+      HAVING COUNT(*)=1
+    `;
     // First November 2026 cutoff is Monday Nov 9; later cutoffs are weekly.
     const firstMonday = new Date(first);
     firstMonday.setUTCDate(7);
