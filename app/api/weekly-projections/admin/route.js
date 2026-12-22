@@ -48,7 +48,50 @@ function monthBrandTotals(all,from,to,storeId){
   return brandTotals(all.filter(row=>(!storeId||String(row.sucursal_id)===String(storeId))&&row.fecha_venta>=from&&row.fecha_venta<=to));
 }
 
-export async function GET(request) {
+// Reuse only exact-cutoff SALES WORK facts from the READY generation captured by the refresh.
+function validatedPublishedMonth(row, from, to) {
+  const evidence = row?.evidence?.find(x => x.operation?.kind === 'TOTAL')?.evidence;
+  const facts = row?.facts;
+  if (evidence?.authority !== 'P1_CERTIFIED' || evidence.status !== 'CERTIFIED' ||
+      !evidence.evidence_id || evidence.source !== 'SALES' || evidence.measure?.id !== 'VIN_SALES' ||
+      evidence.universe?.commercial_universe !== 'OWN_STORES' ||
+      evidence.temporal?.date_from !== from || evidence.temporal?.date_to !== to ||
+      !Array.isArray(facts) || facts.length !== evidence.payload?.value ||
+      facts.some(f => !f.vin || !f.store_id || f.quantity !== 1 || typeof f.sale_date !== 'string' ||
+        f.sale_date < from || f.sale_date > to) ||
+      new Set(facts.map(f => f.vin)).size !== facts.length) return null;
+  return facts;
+}
+
+async function certifiedSalesMonth(sql, client, runId, from, to, refresh) {
+  if (refresh?.sources?.generation_id && refresh.sources.source_signature) {
+    const rows = await sql`
+      SELECT b.payload->'sales_p1'->'results' AS evidence,
+        COALESCE((SELECT jsonb_agg(f) FROM jsonb_array_elements(b.payload->'facts') f
+          WHERE left(f->>'sale_date',7)=b.period),'[]'::jsonb) AS facts
+      FROM forum_ventas_snapshot_v01 b
+      WHERE b.period=${from.slice(0,7)} AND b.network='OWN_STORES' AND b.dimension='BUNDLE'
+        AND b.sales_cutoff=${to}::date AND b.generation_id=${refresh.sources.generation_id}
+        AND b.payload->>'source_signature'=${refresh.sources.source_signature}
+        AND b.payload->>'contract'='forum.ventas.snapshot.v1'
+    `;
+    const facts = validatedPublishedMonth(rows[0], from, to);
+    if (facts !== null) return facts;
+  }
+  // Missing/mismatched snapshots (including historical partial cutoffs) still use the original P1 route.
+  const work=await callP1(client,'data_query',{
+    run_id:runId,source:'SALES',action:'data_fetch',
+    arguments:{filters:{commercial_universe:'OWN_STORES',date_from:from,date_to:to}}
+  });
+  if(work?.dataset!=='SALES_WORK'||work?.grain!=='RECOGNIZED_SALE'||work?.quality?.validation?.valid!==true||
+     !Array.isArray(work.rows)||work.rows.length!==work.size?.filtered_n||
+     work.rows.some(row=>!row.vin||row.sale_date<from||row.sale_date>to)||
+     new Set(work.rows.map(row=>row.vin)).size!==work.rows.length)
+    throw Error('INCOMPLETE_CERTIFIED_SALES: '+from);
+  return work.rows;
+}
+
+export async function GET(request, context) {
   try {
     const url=new URL(request.url), weekStart=parseMonday(url.searchParams.get('week_start')), requestedCutoff=url.searchParams.get('cutoff_date')||weekStart, storeId=url.searchParams.get('sucursal_id')||null, sql=db();
     if(!/^\d{4}-\d{2}-\d{2}$/.test(requestedCutoff)) throw new Error('cutoff_date must use YYYY-MM-DD');
@@ -68,16 +111,15 @@ export async function GET(request) {
       for(const from of periodsToFetch){
         const end=monthEnd(from),to=end<cutoffDate?end:cutoffDate;
         if(from>to)continue;
-        const work=await callP1(client,'data_query',{
-          run_id:runId,source:'SALES',action:'data_fetch',
-          arguments:{filters:{commercial_universe:'OWN_STORES',date_from:from,date_to:to}}
-        });
-        if(work?.dataset!=='SALES_WORK'||work?.grain!=='RECOGNIZED_SALE'||work?.quality?.validation?.valid!==true||
-           !Array.isArray(work.rows)||work.rows.length!==work.size?.filtered_n||
-           work.rows.some(row=>!row.vin||row.sale_date<from||row.sale_date>to)||
-           new Set(work.rows.map(row=>row.vin)).size!==work.rows.length)
-          throw Error('INCOMPLETE_CERTIFIED_SALES: '+from);
-        rows.push(...work.rows);
+        const refresh=context?.salesRefresh, key=from+':'+to;
+        const load=()=>certifiedSalesMonth(sql,client,runId,from,to,refresh);
+        // All three admin views share promises for identical intervals during this refresh only.
+        if (refresh?.months) {
+          if (!refresh.months.has(key)) refresh.months.set(key, load());
+          rows.push(...await refresh.months.get(key));
+        } else {
+          rows.push(...await load());
+        }
       }
       return rows;
     });

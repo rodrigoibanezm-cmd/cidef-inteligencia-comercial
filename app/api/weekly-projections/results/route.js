@@ -655,13 +655,15 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const previousMonday = new Date(previousMonthCutoff+'T12:00:00Z');
     previousMonday.setUTCDate(previousMonday.getUTCDate()-((previousMonday.getUTCDay()+6)%7));
     const previousWeekStart = previousMonday.toISOString().slice(0,10);
+    const salesRefresh = { sources: job.sources, months: new Map() };
+    const refreshAdmin = request => getAdmin(request, { salesRefresh });
     const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin, laggedForumFinance] = await timed('parallel_sources', () => Promise.all([
-      timed('sales_current', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('sales_current', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
       timed('company_finance', () => call(getCompanyFinance, financeUrl(cutoffDate))),
       timed('forum_sellers', () => call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${forumCutoff}`)),
       timed('forum_precurse', () => getPrecurseBundle()),
-      timed('sales_previous_cut', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`)),
-      timed('sales_previous_full_month', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('sales_previous_cut', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      timed('sales_previous_full_month', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`)),
       forumMonthAvailable && forumCutoff !== cutoffDate ? timed('forum_finance_lagged', () => call(getCompanyFinance, financeUrl(forumCutoff))) : null,
     ]));
     requireAdmin(companyAdmin, 'COMPANY');
