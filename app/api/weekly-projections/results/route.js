@@ -119,7 +119,7 @@ function certifiedMembers(evidence, name) {
   return evidence.payload.members;
 }
 
-async function getP1BrandIndicators(period, cutoffDate, storeIds, refreshId) {
+async function getP1BrandIndicators(period, cutoffDate, forumCutoff, storeIds, refreshId) {
   const runId = 'weekly-projection-brands-' + refreshId;
   const dateFrom = period + '-01', weekFrom = shiftDate(cutoffDate, -6);
   const fetchFrom = weekFrom < dateFrom ? weekFrom : dateFrom;
@@ -206,11 +206,13 @@ async function getP1BrandIndicators(period, cutoffDate, storeIds, refreshId) {
   const sameCounts = (actual, expected) => actual.size === expected.size && [...expected].every(([key, value]) => actual.get(key) === value);
   if (!sameCounts(brandCounts, expectedBrands) || !sameCounts(financeCounts, expectedFinance)) throw new Error('P1_SALES_GROUP_PARITY_FAILED');
   for (const [id, measure] of [['quotations', 'QUOTATIONS'], ['approved', 'COHORT_APPROVED'], ['precurse', 'PRECURSE']]) {
+    // A previous-month FORUM cutoff provides no certified MTD observation for this month.
+    if (id !== 'precurse' && forumCutoff.slice(0, 7) !== period) continue;
     const observations = [];
     for (const brandId of [null, '89', '71']) {
       observations.push(await callP1Tool(runId, 'data_observe', {
         source: 'FORUM', measure, evidence_shape: 'DIMENSIONAL_QUANTITATIVE_DATASET', dimension: 'STORE',
-        ...(id === 'precurse' ? {} : { period_from: period, period_to: period, cutoff: cutoffDate }),
+        ...(id === 'precurse' ? {} : { period_from: period, period_to: period, cutoff: forumCutoff }),
         filters: { network: ['OWN_STORES'], ...(brandId ? { brand_id: brandId } : {}) },
       }));
     }
@@ -483,6 +485,7 @@ export async function GET(request) {
         aliases: storeId ? cached.payload.aliases : [],
         forum: sellerPayloads,
       },
+      snapshot: cached.payload.snapshot,
       updated_at: cached.updated_at,
     });
   } catch (error) {
@@ -612,6 +615,30 @@ function createRefreshTimer(job, env) {
   };
 }
 
+// Merge only the FORUM measures from the independently dated finance response.
+// UFI and other credits continue to use the SALES cutoff, including all comparisons.
+function mergeForumFinance(sales, forum, forumCutoff, monthAvailable) {
+  sales.forum_cutoff_date = forumCutoff;
+  sales.forum_month_available = monthAvailable;
+  const forumByPeriod = new Map((forum?.periods || []).map(row => [row.label, row]));
+  sales.periods = sales.periods.map(row => {
+    const observed = monthAvailable ? forumByPeriod.get(row.label) : null;
+    return { ...row, cotizaciones: observed?.cotizaciones ?? null, aprobados: observed?.aprobados ?? null,
+      forum_cutoff_date: observed?.cutoff_date ?? null };
+  });
+  const forumByStore = new Map((forum?.stores || []).map(row => [String(row.sucursal_id), row]));
+  const salesByStore = new Map(sales.stores.map(row => [String(row.sucursal_id), row]));
+  sales.stores = [...new Set([...salesByStore.keys(), ...(monthAvailable ? forumByStore.keys() : [])])].map(id => {
+    const row = salesByStore.get(id), observed = monthAvailable ? forumByStore.get(id) : null;
+    return { ...row, sucursal_id: id, cotizaciones: monthAvailable ? observed?.cotizaciones ?? 0 : null,
+      aprobados: monthAvailable ? observed?.aprobados ?? 0 : null };
+  });
+  for (const [id, scope] of Object.entries(sales.scopes || {})) {
+    if (monthAvailable && !forum?.scopes?.[id]) throw new Error('Missing FORUM finance scope ' + id);
+    mergeForumFinance(scope, forum?.scopes?.[id], forumCutoff, monthAvailable);
+  }
+}
+
 async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const branches = await timed('branches', () => call(getBranches, `${origin}/api/weekly-projections/sucursales`));
     if (!Array.isArray(branches.sucursales) || !branches.sucursales.length) throw new Error('No se recibieron tiendas para calcular los resultados');
@@ -619,19 +646,23 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const scopeIds = branches.sucursales.map(store => String(store.sucursal_id));
     const scopeQuery = encodeURIComponent(scopeIds.join(','));
     const period = cutoffDate.slice(0, 7);
+    const forumCutoff = job.sources.forum_cutoff < cutoffDate ? job.sources.forum_cutoff : cutoffDate;
+    const forumMonthAvailable = forumCutoff.slice(0, 7) === period;
+    const financeUrl = date => `${origin}/api/weekly-projections/company-finance?cutoff_date=${date}&include_scopes=1&scope_ids=${scopeQuery}`;
     const previousMonthDate = new Date(Date.UTC(Number(period.slice(0,4)), Number(period.slice(5,7)) - 2, Math.min(Number(cutoffDate.slice(8,10)), new Date(Date.UTC(Number(period.slice(0,4)), Number(period.slice(5,7)) - 1, 0)).getUTCDate())));
     const previousMonthCutoff = previousMonthDate.toISOString().slice(0,10);
     const previousMonthEnd = new Date(Date.UTC(Number(period.slice(0,4)), Number(period.slice(5,7)) - 1, 0)).toISOString().slice(0,10);
     const previousMonday = new Date(previousMonthCutoff+'T12:00:00Z');
     previousMonday.setUTCDate(previousMonday.getUTCDate()-((previousMonday.getUTCDay()+6)%7));
     const previousWeekStart = previousMonday.toISOString().slice(0,10);
-    const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin] = await timed('parallel_sources', () => Promise.all([
+    const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin, laggedForumFinance] = await timed('parallel_sources', () => Promise.all([
       timed('sales_current', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
-      timed('company_finance', () => call(getCompanyFinance, `${origin}/api/weekly-projections/company-finance?cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
-      timed('forum_sellers', () => call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${cutoffDate}`)),
+      timed('company_finance', () => call(getCompanyFinance, financeUrl(cutoffDate))),
+      timed('forum_sellers', () => call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${forumCutoff}`)),
       timed('forum_precurse', () => getPrecurseBundle()),
       timed('sales_previous_cut', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`)),
       timed('sales_previous_full_month', () => call(getAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`)),
+      forumMonthAvailable && forumCutoff !== cutoffDate ? timed('forum_finance_lagged', () => call(getCompanyFinance, financeUrl(forumCutoff))) : null,
     ]));
     requireAdmin(companyAdmin, 'COMPANY');
     requireFinance(companyFinance, 'COMPANY');
@@ -640,9 +671,13 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     requireArray(sellerData.sellers, 'SELLER_ROSTER');
     if (!companyAdmin.scopes || !companyFinance.scopes || !previousFullMonthAdmin.scopes) throw new Error('Incomplete grouped store results');
 
+    // Reuse the normal response when both cutoffs agree; query the earlier day only on lag.
+    if (laggedForumFinance) requireFinance(laggedForumFinance, 'FORUM');
+    mergeForumFinance(companyFinance, laggedForumFinance || companyFinance, forumCutoff, forumMonthAvailable);
+    if (!forumMonthAvailable) sellerData.forum = [];
     let crm=null;
     try { crm=await timed('crm', () => getCrmSnapshot(cutoffDate,branches.sucursales,sellerData,job.job_id)); } catch(error) { console.error('CRM snapshot unavailable:',error.message); }
-    const brandIndicators = await timed('brand_indicators', () => getP1BrandIndicators(period, cutoffDate, scopeIds, job.job_id));
+    const brandIndicators = await timed('brand_indicators', () => getP1BrandIndicators(period, cutoffDate, forumCutoff, scopeIds, job.job_id));
     companyAdmin.brand_indicators = brandIndicators.company;
     companyFinance.brand_indicators = brandIndicators.company;
 

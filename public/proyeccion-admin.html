@@ -254,6 +254,7 @@ function renderStoreFinanceTable(rows,sentRows){
   const numeric=v=>v==null?'—':Number(v).toLocaleString('es-CL');
   const penetration=(financed,sold)=>sold>0?100*financed/sold:null;
   const forumSum=(rows,key)=>rows.length?rows.reduce((n,r)=>n+Number(r[key]??0),0):null;
+ const forumMonthAvailable=companyFinanceData?.forum_month_available!==false;
  const comparisons=(store,seller)=>{
   if(seller)return {compareSold:null,momCut:null,yoyCut:null,momFull:null,yoyFull:null};
   const row=comparisonData.get(store.id);
@@ -266,8 +267,8 @@ function renderStoreFinanceTable(rows,sentRows){
    const selected=seller?list.filter(r=>seller.personIds.has(String(r.persona_id))):list;
    const t=seller?seller.totals:store.totals;
    // UFI ejecutadas use the existing SALES financed-VIN definition, not FORUM operation counts.
-   return {quotes:seller?forumSum(selected,'cotizaciones'):row?.cotizaciones??null,
-    approved:seller?forumSum(selected,'aprobados'):row?.aprobados??null,
+   return {quotes:forumMonthAvailable?(seller?forumSum(selected,'cotizaciones'):row?.cotizaciones??null):null,
+    approved:forumMonthAvailable?(seller?forumSum(selected,'aprobados'):row?.aprobados??null):null,
     precurse:seller?forumSum(selected,'precurse'):row?.precurse??null,
     curse:t.forumFinanced??0,penetration:penetration(t.forumFinanced??0,t.sold??0)};
   };
@@ -418,7 +419,8 @@ for(const m of forumSellerData.forum||[]){const id=String(m.persona_id),row=sell
 const rows=[...sellers.values()].sort((a,b)=>b.sold-a.sold||b.projected-a.projected||b.sent-a.sent||a.name.localeCompare(b.name,'es'));
 const totals=rows.reduce((a,r)=>({sold:a.sold+r.sold,prevMonth:a.prevMonth+r.prevMonth,projected:a.projected+r.projected,sent:a.sent+r.sent,other:a.other+r.other,cotizaciones:a.cotizaciones+r.forum.cotizaciones,aprobados:a.aprobados+r.forum.aprobados,ufi:a.ufi+r.forum.ufi,precurse:a.precurse+r.forum.precurse}),{sold:0,prevMonth:0,projected:0,sent:0,other:0,cotizaciones:0,aprobados:0,ufi:0,precurse:0});
 const cell=(value,cls='')=>`<td class="num ${cls}">${value}</td>`;
-const rowHtml=(r,total=false)=>`<tr${total?' class="seller-total-row"':''}><td>${esc(r.name)}</td>${cell(r.sold,'seller-commercial seller-boundary')}${cell(r.prevMonth,'seller-commercial')}${cell(r.projected,'seller-commercial')}${cell(r.sent,'seller-commercial')}${cell('<strong>'+(r.sold+r.projected+r.sent)+'</strong>','seller-commercial')}${cell(r.forum.cotizaciones,'seller-forum seller-boundary')}${cell(r.forum.aprobados,'seller-forum')}${cell(r.forum.ufi,'seller-forum')}${cell(r.forum.precurse,'seller-forum')}${cell(r.other,'seller-other seller-boundary')}</tr>`;
+const forumMtd=value=>companyFinanceData?.forum_month_available===false?'—':value;
+const rowHtml=(r,total=false)=>`<tr${total?' class="seller-total-row"':''}><td>${esc(r.name)}</td>${cell(r.sold,'seller-commercial seller-boundary')}${cell(r.prevMonth,'seller-commercial')}${cell(r.projected,'seller-commercial')}${cell(r.sent,'seller-commercial')}${cell('<strong>'+(r.sold+r.projected+r.sent)+'</strong>','seller-commercial')}${cell(forumMtd(r.forum.cotizaciones),'seller-forum seller-boundary')}${cell(forumMtd(r.forum.aprobados),'seller-forum')}${cell(r.forum.ufi,'seller-forum')}${cell(r.forum.precurse,'seller-forum')}${cell(r.other,'seller-other seller-boundary')}</tr>`;
 const totalRow={name:'Total tienda',sold:totals.sold,prevMonth:totals.prevMonth,projected:totals.projected,sent:totals.sent,other:totals.other,forum:{cotizaciones:totals.cotizaciones,aprobados:totals.aprobados,ufi:totals.ufi,precurse:totals.precurse}};
 const outsideRoster=rows.filter(r=>!rosterIds.has(r.id));
 const differences=[
@@ -441,14 +443,14 @@ $('#companyFinance').hidden=false;
 const periods=companyFinanceData?.periods||[];
 $('#financeTitle').textContent=$('#store').value?'Forum y otros créditos · '+($('#store').selectedOptions[0]?.textContent||'Tienda'):'Forum y otros créditos · Compañía';
 const current=periods.find(p=>p.label==='CURRENT');
-$('#financeCut').textContent=current?'Acumulado al '+ld(current.cutoff_date):'';
+$('#financeCut').textContent=current?'SALES al '+ld(current.cutoff_date)+(companyFinanceData?.forum_cutoff_date?' · FORUM al '+ld(companyFinanceData.forum_cutoff_date)+(companyFinanceData.forum_month_available===false?' (sin datos del mes)':''):''):'';
 const precurse=companyFinanceData?.precurse;
 $('#financeTitle').textContent=$('#store').value?'Forum y PRECURSE · '+($('#store').selectedOptions[0]?.textContent||'Tienda'):'Forum, créditos y PRECURSE · Compañía';
 $('#financePrecurse').textContent=precurse?Number(precurse.value||0).toLocaleString('es-CL'):'—';renderBrandBreakdown('#financeQuotesBrand','quotations',companyFinanceData);renderBrandBreakdown('#financeApprovedBrand','approved',companyFinanceData);renderBrandBreakdown('#financeOtherBrand','other_credits',companyFinanceData);renderBrandBreakdown('#financeUfiBrand','ufis',companyFinanceData);renderBrandBreakdown('#financePrecurseBrand','precurse',companyFinanceData);
 $('#financePrecurseNote').textContent=precurse?.snapshot_date?'Snapshot '+ld(precurse.snapshot_date)+' · sin tienda '+Number(precurse.unresolved_store_value||0).toLocaleString('es-CL')+' · sin vendedor '+Number(precurse.unresolved_seller_value||0).toLocaleString('es-CL'):'Sin evidencia guardada';
 for(const [field,valueId,trendId] of [['cotizaciones','#financeQuotes','#financeQuotesTrend'],['aprobados','#financeApproved','#financeApprovedTrend'],['ufi','#financeUfi','#financeUfiTrend'],['otros','#financeOther','#financeOtherTrend']]){
- $(valueId).textContent=current?Number(current[field]||0).toLocaleString('es-CL'):'—';
- if(!current||periods.length!==5){$(trendId).innerHTML='';continue}
+ $(valueId).textContent=current?.[field]!=null?Number(current[field]).toLocaleString('es-CL'):'—';
+ if(!current||periods.length!==5||periods.some(p=>p[field]==null)){$(trendId).innerHTML='';continue}
  const prior=periods.filter(p=>p.label!=='CURRENT');
  const mean=prior.reduce((a,p)=>a+Number(p[field]||0),0)/prior.length;
  const change=mean?(Number(current[field]||0)-mean)/mean:0;
@@ -520,7 +522,8 @@ async function load(quiet=false){
     forumSellerData=result.forumSellerData||{aliases:[],forum:[]};
     companyFinanceData=result.companyFinance;storeSalesData=result.storeSales||[];crmSellers=result.crmSellers||[];adjacentProjections=result.adjacentProjections||[];
     const snapshot=result.snapshot||{},sources=snapshot.sources;
-    $('#resultUpdated').textContent='Corte '+ld(result.cutoff_date)+' · guardado '+new Date(result.updated_at).toLocaleString('es-CL',{timeZone:'America/Santiago',dateStyle:'short',timeStyle:'short'})+(sources?' · SALES '+ld(sources.sales_cutoff)+' · FORUM '+ld(sources.forum_cutoff):'');
+    const forumCutoff=companyFinanceData?.forum_cutoff_date||sources?.forum_cutoff;
+    $('#resultUpdated').textContent='Corte '+ld(result.cutoff_date)+' · guardado '+new Date(result.updated_at).toLocaleString('es-CL',{timeZone:'America/Santiago',dateStyle:'short',timeStyle:'short'})+(sources?' · SALES '+ld(result.cutoff_date)+' · FORUM '+ld(forumCutoff)+(forumCutoff<result.cutoff_date?' (atrasado)':''):'');
     $('#status').classList.remove('show');
     render();
     if(!quiet)await finishLoading();
