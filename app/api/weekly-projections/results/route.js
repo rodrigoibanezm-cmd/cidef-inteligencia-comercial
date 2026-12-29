@@ -277,10 +277,31 @@ function historicalSales(periods, reference, label) {
     details:Array.isArray(period.details)?period.details:null};
 }
 
+// The daily selector represents the reporting day; historical views keep their established N-1.
+function effectiveCurrentCutoff(selected, sources) {
+  const prior = shiftDate(selected, -1);
+  if (sources.status !== 'READY' || !sources.sales_cutoff) return { target_cutoff: prior, source_ready: false };
+  return { target_cutoff: sources.sales_cutoff < selected ? sources.sales_cutoff : selected, source_ready: true };
+}
+
+async function currentCutoff(weekStart, selected, env) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  if (selected !== today) return { ok: true, target_cutoff: shiftDate(selected, -1), saved_cutoff: shiftDate(selected, -1), source_ready: true };
+  const sources = await snapshots.sources();
+  const resolved = effectiveCurrentCutoff(selected, sources);
+  const [saved] = await db()`
+    SELECT max(cutoff_date)::text AS cutoff_date FROM weekly_projection_results
+    WHERE week_start=${weekStart}::date AND environment=${env}
+      AND scope_key='COMPANY' AND cutoff_date<=${resolved.source_ready ? resolved.target_cutoff : selected}::date
+  `;
+  return { ok: true, ...resolved, saved_cutoff: saved?.cutoff_date || null };
+}
+
 export async function GET(request) {
   try {
     const url = new URL(request.url), { weekStart, cutoffDate } = dates(url.searchParams);
     const env = environment(), storeId = url.searchParams.get('sucursal_id') || null;
+    if (url.searchParams.get('resolve_cutoff') === '1') return NextResponse.json(await currentCutoff(weekStart, cutoffDate, env));
     if (url.searchParams.get('status') === '1') return NextResponse.json({ ok: true, environment: env, ...(await readRefreshStatus(weekStart, cutoffDate, env)) });
     if (storeId && !/^\d+$/.test(storeId)) return bad('Invalid sucursal_id');
     const sql = db();

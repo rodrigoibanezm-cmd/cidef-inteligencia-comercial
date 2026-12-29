@@ -547,6 +547,10 @@ const nextSeries=nextPrior;
 const nextAvg=nextPrior.reduce((sum,v)=>sum+Number(v.mtd_units),0)/4;
 $('#nextTrend').innerHTML=spark(nextSeries,'mtd_units',nextAvg?(total-nextAvg)/nextAvg:0);
 }else $('#nextTrend').textContent='Histórico del próximo corte pendiente de actualizar';$('#projectionCut').textContent=e?`Corte anterior ${sd(e.previous_cut)} · corte actual ${sd(payload.week_start)} · próximo corte ${sd(nc?.cutoff_date)}`:`Corte ${sd(payload.week_start)}`;const sentRows=payload.sent_not_invoiced||[];const storeKeys=$('#store').value?[]:branches.map(s=>s.nombre_canonico);renderStoreFinanceTable(rows,sentRows);stackedBars('#byBrand',stackedData(rows,sentRows,r=>r.marca));}let reading=false;
+async function resolveCutoff(selected,w){
+  if(selected!==ymd())return {target_cutoff:previousDay(selected),saved_cutoff:previousDay(selected),source_ready:true};
+  return json(`${API}/results?week_start=${w}&cutoff_date=${selected}&resolve_cutoff=1`,{cache:'no-store'});
+}
 async function load(quiet=false){
   if(reading)return;
   reading=true;
@@ -554,8 +558,9 @@ async function load(quiet=false){
   if(!quiet)startLoading();
   try{
     const selected=$('#week').value||ymd(),w=monday(selected),bid=$('#store').value;
+    const cut=await resolveCutoff(selected,w);
     const [result,roster]=await Promise.all([
-      json(`${API}/results?week_start=${w}&cutoff_date=${previousDay(selected)}${bid?'&sucursal_id='+encodeURIComponent(bid):''}`,{cache:'no-store'}),
+      json(`${API}/results?week_start=${w}&cutoff_date=${cut.saved_cutoff||cut.target_cutoff}${bid?'&sucursal_id='+encodeURIComponent(bid):''}`,{cache:'no-store'}),
       Promise.all((bid?branches.filter(b=>String(b.sucursal_id)===bid):branches).map(async b=>{
         const id=String(b.sucursal_id);
         const result=await json(`${API}/vendedores?sucursal_id=${encodeURIComponent(id)}`,{cache:'no-store'});
@@ -570,6 +575,8 @@ async function load(quiet=false){
     const snapshot=result.snapshot||{},sources=snapshot.sources;
     const forumCutoff=companyFinanceData?.forum_cutoff_date||sources?.forum_cutoff;
     $('#resultUpdated').textContent='Corte '+ld(result.cutoff_date)+' · guardado '+new Date(result.updated_at).toLocaleString('es-CL',{timeZone:'America/Santiago',dateStyle:'short',timeStyle:'short'})+(sources?' · SALES '+ld(result.cutoff_date)+' · FORUM '+ld(forumCutoff)+(forumCutoff<result.cutoff_date?' (atrasado)':''):'');
+    if(result.cutoff_date<cut.target_cutoff){$('#resultUpdated').textContent+=' · SALES disponible '+ld(cut.target_cutoff)+' (pendiente de actualizar)'}
+    else if(!cut.source_ready){$('#resultUpdated').textContent+=' · última carga sin certificar'}
     $('#status').classList.remove('show');
     render();
     if(!quiet)await finishLoading();
@@ -589,7 +596,10 @@ async function init(){
     $('#refreshResults').onclick=async()=>{
       const button=$('#refreshResults'),label=$('#resultUpdated');button.disabled=true;
       try{
-        const selected=$('#week').value||ymd(new Date()),w=monday(selected),cut=previousDay(selected);
+        const selected=$('#week').value||ymd(new Date()),w=monday(selected);
+        const resolved=await resolveCutoff(selected,w);
+        if(!resolved.source_ready)throw Error('La última carga aún no tiene publicación completa certificada.');
+        const cut=resolved.target_cutoff;
         const statusUrl=API+'/results?week_start='+w+'&cutoff_date='+cut+'&status=1';
         const poll=()=>json(statusUrl,{cache:'no-store',signal:AbortSignal.timeout(15000)});
         const state=await poll();let refreshCode;
