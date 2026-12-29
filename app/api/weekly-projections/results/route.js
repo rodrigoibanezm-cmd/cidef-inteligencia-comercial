@@ -660,6 +660,41 @@ function mergeForumFinance(sales, forum, forumCutoff, monthAvailable) {
   }
 }
 
+// Derive finance splits from the same certified monthly SALES_WORK rows used by admin.
+async function financeFromCertifiedSales(admin, salesRefresh, scopeIds, cutoffDate) {
+  const periods = admin.historical_context.periods.filter(p => p.label === 'CURRENT' || /^M-[1-4]$/.test(p.label));
+  if (periods.length !== 5) throw Error('INCOMPLETE_SALES_FINANCE_PERIODS');
+  const company = { ok:true, cutoff_date:cutoffDate, sucursal_id:null, stores:[], periods:[], scopes:{}, sales_source:'SALES P1' };
+  for (const id of scopeIds) company.scopes[id] = { ok:true, cutoff_date:cutoffDate, sucursal_id:id, stores:[], periods:[], sales_source:'SALES P1' };
+  for (const p of periods) {
+    const monthEnd = new Date(Date.UTC(Number(p.month.slice(0,4)), Number(p.month.slice(5,7)), 0)).toISOString().slice(0,10);
+    const end = monthEnd < cutoffDate ? monthEnd : cutoffDate;
+    const key = p.date_from + ':' + end;
+    if (!salesRefresh.months.has(key)) throw Error('MISSING_CERTIFIED_FINANCE_MONTH: '+key);
+    const rows = (await salesRefresh.months.get(key)).filter(r => r.sale_date >= p.date_from && r.sale_date <= p.cutoff_date);
+    if (rows.length !== p.mtd_units || new Set(rows.map(r=>r.vin)).size !== rows.length) throw Error('SALES_FINANCE_PARITY_FAILED: '+key);
+    const totals = {ufi:0,otros:0}, stores = new Map(), storeUnits = new Map();
+    for (const row of rows) {
+      const sid = String(row.store_id), entity = String(row.financial_entity??'').trim().toUpperCase();
+      storeUnits.set(sid,(storeUnits.get(sid)||0)+1);
+      if (!entity || entity==='UNRESOLVED' || entity.includes('NO RESUELTO')) continue;
+      const field = entity==='FORUM'?'ufi':'otros';
+      const counts = stores.get(sid)||{ufi:0,otros:0};
+      totals[field]++; counts[field]++; stores.set(sid,counts);
+    }
+    const base = { label:p.label, month:p.month, cutoff_date:p.cutoff_date, cotizaciones:null, aprobados:null };
+    company.periods.push({...base,...totals});
+    for (const id of scopeIds) {
+      const expected = admin.scopes[id]?.historical_context?.periods?.find(x=>x.label===p.label)?.mtd_units;
+      if ((storeUnits.get(id)||0) !== expected) throw Error('SALES_FINANCE_STORE_PARITY_FAILED: '+id+':'+key);
+      const split = stores.get(id)||{ufi:0,otros:0};
+      company.scopes[id].periods.push({...base,...split});
+      if (p.label==='CURRENT') company.stores.push({sucursal_id:id,cotizaciones:null,aprobados:null,...split});
+    }
+  }
+  return company;
+}
+
 async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const branches = await timed('branches', () => call(getBranches, `${origin}/api/weekly-projections/sucursales`));
     if (!Array.isArray(branches.sucursales) || !branches.sucursales.length) throw new Error('No se recibieron tiendas para calcular los resultados');
@@ -678,25 +713,23 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const previousWeekStart = previousMonday.toISOString().slice(0,10);
     const salesRefresh = { sources: job.sources, months: new Map() };
     const refreshAdmin = request => getAdmin(request, { salesRefresh });
-    const [companyAdmin, companyFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin, laggedForumFinance] = await timed('parallel_sources', () => Promise.all([
+    const [companyAdmin, forumFinance, sellerData, precurseBundle, previousMonthAdmin, previousFullMonthAdmin] = await timed('parallel_sources', () => Promise.all([
       timed('sales_current', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${weekStart}&cutoff_date=${cutoffDate}&include_scopes=1&scope_ids=${scopeQuery}`)),
-      timed('company_finance', () => call(getCompanyFinance, financeUrl(cutoffDate))),
+      forumMonthAvailable ? timed('forum_finance', () => call(request=>getCompanyFinance(request,{forumOnly:true}), financeUrl(forumCutoff))) : null,
       timed('forum_sellers', () => call(getForumSellers, `${origin}/api/weekly-projections/forum-sellers?all_stores=1&cutoff_date=${forumCutoff}`)),
       timed('forum_precurse', () => getPrecurseBundle()),
       timed('sales_previous_cut', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthCutoff}&include_scopes=1&scope_ids=${scopeQuery}`)),
       timed('sales_previous_full_month', () => call(refreshAdmin, `${origin}/api/weekly-projections/admin?week_start=${previousWeekStart}&cutoff_date=${previousMonthEnd}&include_scopes=1&scope_ids=${scopeQuery}`)),
-      forumMonthAvailable && forumCutoff !== cutoffDate ? timed('forum_finance_lagged', () => call(getCompanyFinance, financeUrl(forumCutoff))) : null,
     ]));
     requireAdmin(companyAdmin, 'COMPANY');
-    requireFinance(companyFinance, 'COMPANY');
+    if (forumFinance) requireFinance(forumFinance, 'FORUM');
     requireArray(sellerData.aliases, 'SELLER_ALIASES');
     requireArray(sellerData.forum, 'SELLER_FORUM');
     requireArray(sellerData.sellers, 'SELLER_ROSTER');
-    if (!companyAdmin.scopes || !companyFinance.scopes || !previousFullMonthAdmin.scopes) throw new Error('Incomplete grouped store results');
+    if (!companyAdmin.scopes || !previousFullMonthAdmin.scopes) throw new Error('Incomplete grouped store results');
 
-    // Reuse the normal response when both cutoffs agree; query the earlier day only on lag.
-    if (laggedForumFinance) requireFinance(laggedForumFinance, 'FORUM');
-    mergeForumFinance(companyFinance, laggedForumFinance || companyFinance, forumCutoff, forumMonthAvailable);
+    const companyFinance = await timed('sales_finance_reuse', () => financeFromCertifiedSales(companyAdmin, salesRefresh, scopeIds, cutoffDate));
+    mergeForumFinance(companyFinance, forumFinance, forumCutoff, forumMonthAvailable);
     if (!forumMonthAvailable) sellerData.forum = [];
     let crm=null;
     try { crm=await timed('crm', () => getCrmSnapshot(cutoffDate,branches.sucursales,sellerData,job.job_id)); } catch(error) { console.error('CRM snapshot unavailable:',error.message); }

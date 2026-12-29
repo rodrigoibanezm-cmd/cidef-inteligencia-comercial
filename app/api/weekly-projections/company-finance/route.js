@@ -12,7 +12,7 @@ function priorCutoff(cutoff, offset) {
   const monthEnd = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(day,monthEnd)).padStart(2, '0')}`;
 }
-export async function GET(request) {
+export async function GET(request, context) {
   try {
     const params = new URL(request.url).searchParams;
     const cutoff = params.get('cutoff_date');
@@ -29,6 +29,8 @@ export async function GET(request) {
     }));
     const from = periods[0].month+'-01';
     const sql = db();
+    // The internal snapshot already has certified SALES rows.
+    const forumOnly = context?.forumOnly === true;
     const [forum, others] = await Promise.all([
       sql`
         WITH matched_stores AS (
@@ -50,7 +52,7 @@ export async function GET(request) {
           AND extract(day from u.fecha_cotizacion::date) <= ${Number(cutoff.slice(8,10))}
         GROUP BY 1
       `,
-      sql`
+      forumOnly ? Promise.resolve([]) : sql`
         WITH sales AS (
           SELECT upper(trim(v.nro_vin_chasis)) vin,
                  (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$'
@@ -115,7 +117,7 @@ export async function GET(request) {
       `
     ]);
     // UFI = sold VIN with FORUM as financing entity in SALES.
-    const ufis = await sql`
+    const ufis = !forumOnly ? await sql`
         WITH sales AS (
           SELECT upper(trim(v.nro_vin_chasis)) vin,
                  (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$'
@@ -177,7 +179,7 @@ export async function GET(request) {
         WHERE sold_at >= ${from}::date AND sold_at <= ${cutoff}::date
           AND extract(day from sold_at) <= ${Number(cutoff.slice(8,10))}
         GROUP BY 1
-      `;
+      ` : [];
     const scopeResultsRequested = !storeId && params.get('include_scopes') === '1';
     const scopeForum = scopeResultsRequested ? await sql`
       WITH matched_stores AS (
@@ -196,7 +198,7 @@ export async function GET(request) {
         AND extract(day from u.fecha_cotizacion::date) <= ${Number(cutoff.slice(8,10))}
       GROUP BY ms.store_id,period_month
     ` : [];
-    const scopeSales = scopeResultsRequested ? await sql`
+    const scopeSales = scopeResultsRequested && !forumOnly ? await sql`
       WITH sales AS (
         SELECT sm.sucursal_id::text store_id,upper(trim(v.nro_vin_chasis)) vin,
           (CASE WHEN trim(v.fecha_factura::text) ~ '^[0-9]+$'
