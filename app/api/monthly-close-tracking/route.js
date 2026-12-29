@@ -234,6 +234,28 @@ async function withMonthlyTargets(data, period) {
   }
 }
 
+// Monthly manual credits are read live, outside the immutable SALES snapshot.
+async function withMonthlyCreditNotes(data, period, sql) {
+  const unavailable = status => ({...data,credit_notes:{status,period,total:null,stores:[],outside_catalog_units:null}});
+  try {
+    const rows = await sql.query(`SELECT sucursal_id::text,units FROM closing_credit_notes WHERE period=$1::date`, [period+'-01']);
+    if (!rows.length) return unavailable('UNAVAILABLE');
+    const ids = new Set(data.stores.map(row=>String(row.id)));
+    const mapped = new Map();
+    for (const row of rows) {
+      const id=String(row.sucursal_id), units=Number(row.units);
+      if (!/^\d+$/.test(id) || !Number.isSafeInteger(units) || units<0 || mapped.has(id))
+        throw new Error('INVALID_MONTHLY_CREDIT_NOTES');
+      mapped.set(id,units);
+    }
+    const stores = [...ids].map(store_id=>({store_id,units:mapped.get(store_id)??0}));
+    const outside_catalog_units = [...mapped].filter(([id])=>!ids.has(id)).reduce((n,[,units])=>n+units,0);
+    return {...data,credit_notes:{status:'AVAILABLE',period,total:stores.reduce((n,row)=>n+row.units,0),stores,outside_catalog_units}};
+  } catch (error) {
+    return unavailable('ERROR');
+  }
+}
+
 async function sqlReadMonthly(sql, env, period, cutoff_date) {
   return sql.query(`WITH latest AS (
     SELECT cutoff_date,generation_id FROM monthly_close_tracking_snapshots s
@@ -267,7 +289,7 @@ export async function GET(request) {
             AND dimension='COMPANY' AND dimension_id='CLOSING_DAILY'
           ORDER BY cutoff_date DESC,generated_at DESC LIMIT 1`, [env, period+'-01', effectiveCut]);
         if (!cached.length) return bad('CLOSING_DAILY_SNAPSHOT_NOT_FOUND', 404);
-        return NextResponse.json(await withMonthlyTargets({...cached[0].detail,requested_cutoff_date:cutoff_date},period));
+        return NextResponse.json(await withMonthlyCreditNotes(await withMonthlyTargets({...cached[0].detail,requested_cutoff_date:cutoff_date},period),period,sql));
       }
       const calculated = await dailyTables(period, effectiveCut, env, new URL(request.url).origin, cutoff_date);
       if (!calculated.ok) return calculated;
@@ -281,7 +303,7 @@ export async function GET(request) {
           'COMPANY','CLOSING_DAILY',$6::jsonb,$7::jsonb,$8)`,
         [env,period+'-01',effectiveCut,stamp,randomUUID(),JSON.stringify({detail:data}),
          JSON.stringify(data.sources||{}),VERSION]);
-      return NextResponse.json(await withMonthlyTargets(data,period));
+      return NextResponse.json(await withMonthlyCreditNotes(await withMonthlyTargets(data,period),period,sql));
     }
     const rows = await sqlReadMonthly(db(), env, period, cutoff_date);
     if (!rows.length) return bad('SNAPSHOT_NOT_FOUND', 404);

@@ -28,16 +28,15 @@
 const API='/api/monthly-close-tracking',$=s=>document.querySelector(s),NA='—',ZONE='America/Santiago';
 let snapshot=null,names=new Map(),busy=false;
 let closingSnapshot=null,closingMessage='Consultando ventas diarias…',closingError=false,closingRequest=0;
-const OCTOBER_NC=Object.freeze({'antofagasta':1,'concepcion':1,'plaza vespucio':2,'plaza alameda':1,'plaza norte':2,'plaza oeste':1,'plaza sur':1});
-const ncFor=(name,period)=>period==='2026-10'?(OCTOBER_NC[goalName(name)]||0):0;
 const shortDay=day=>new Intl.DateTimeFormat('es-CL',{weekday:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
-function goalName(value){
- const name=String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\b(cidef|sucursal)\b/g,'').replace(/\s+/g,' ').trim().replace(/^mall /,'');
- return ({'cenco costanera':'costanera','cenco florida':'la florida','paseo quilin':'quilin','alameda':'plaza alameda'})[name]||name;
-}
+const ncFor=(id,period)=>{
+ const nc=closingSnapshot?.credit_notes;
+ return nc?.status==='AVAILABLE'&&nc.period===period?(nc.stores.find(row=>String(row.store_id)===String(id))?.units??0):null;
+};
 function goalsById(period){const targets=closingSnapshot?.targets;return new Map(targets?.status==='CERTIFIED'&&targets.period===period?targets.stores.map(row=>[String(row.store_id),row.target_vin]):[])}
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 const fmt=(v,suffix='')=>finite(v)?new Intl.NumberFormat('es-CL',{maximumFractionDigits:1}).format(v)+suffix:NA;
+const ncLabel=v=>finite(v)?(v===0?'0':'-'+fmt(v)):NA;
 const signed=(v,suffix='')=>finite(v)?(v>0?'+':'')+fmt(v,suffix):NA;
 const esc=(v='')=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ymd=(d=new Date())=>new Intl.DateTimeFormat('en-CA',{timeZone:ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
@@ -48,27 +47,27 @@ function ownStoreMobile(rows,ordered,totals){
  const sales=row=>fmt(row.sales)+' ('+fmt(row.foton)+'/'+fmt(row.dongfeng)+')';
  const tr=({row,values})=>'<tr><th scope="row">'+esc(name(row.name))+'</th>'+
    '<td class="num">'+signed(values[5])+'</td><td class="num">'+fmt(values[3])+'</td>'+
-   '<td class="num">'+fmt(values[4])+'</td><td class="num nc-red">'+(values[8]?'-'+values[8]:'0')+'</td><td class="num">'+sales(row)+'</td></tr>';
+   '<td class="num">'+fmt(values[4])+'</td><td class="num nc-red">'+ncLabel(values[8])+'</td><td class="num">'+sales(row)+'</td></tr>';
  const sumF=rows.reduce((n,row)=>n+Number(row.foton||0),0);
  const sumD=rows.reduce((n,row)=>n+Number(row.dongfeng||0),0);
  return '<div class="table-wrap mobile-own-table"><table class="table"><thead><tr>'+
    '<th>Sucursal</th><th>Brecha</th><th>Total</th><th>Meta</th><th>NC</th><th>Ventas (F/D)</th>'+
    '</tr></thead><tbody>'+ordered.map(tr).join('')+'</tbody><tfoot><tr><th>TOTAL</th>'+
    '<td class="num">'+signed(totals[5])+'</td><td class="num">'+fmt(totals[3])+'</td>'+
-   '<td class="num">'+fmt(totals[4])+'</td><td class="num nc-red">-'+fmt(totals[8])+'</td><td class="num">'+fmt(totals[0])+
+   '<td class="num">'+fmt(totals[4])+'</td><td class="num nc-red">'+ncLabel(totals[8])+'</td><td class="num">'+fmt(totals[0])+
    ' ('+fmt(sumF)+'/'+fmt(sumD)+')</td></tr></tfoot></table></div>';
 }
 function ownStoreTable(rows,period){
  const goals=goalsById(period);
- const values=row=>{const goal=goals.get(String(row.id))??null;const nc=ncFor(row.name,period);const total=finite(row.expected_total)?row.expected_total-nc:null;return [row.sales,row.projected_units,row.sent_not_invoiced_units,total,goal,finite(total)&&finite(goal)?total-goal:null,row.forum?.cotizaciones,row.forum?.precursadas,nc]};
+ const values=row=>{const goal=goals.get(String(row.id))??null;const nc=ncFor(row.id,period);const total=finite(row.expected_total)?row.expected_total-(nc??0):null;return [row.sales,row.projected_units,row.sent_not_invoiced_units,total,goal,finite(total)&&finite(goal)?total-goal:null,row.forum?.cotizaciones,row.forum?.precursadas,nc]};
  const cell=(value,column)=>'<td class="num'+(column===5&&finite(value)?(value<0?' gap-negative':' gap-positive'):'')+'">'+(column===5?signed(value):fmt(value))+'</td>';
  const salesCell=(value,foton,dongfeng)=>'<td class="num">'+fmt(value)+
    (finite(foton)&&finite(dongfeng)?' ('+fmt(foton)+'/'+fmt(dongfeng)+')':'')+'</td>';
  const ordered=rows.map(row=>({row,values:values(row)})).sort((a,b)=>finite(a.values[5])&&finite(b.values[5])?a.values[5]-b.values[5]:finite(a.values[5])?-1:finite(b.values[5])?1:0);
- const body=ordered.map(({row,values})=>'<tr data-closing-id="'+esc(row.id)+'"><td>'+esc(row.name)+'</td>'+salesCell(values[0],row.foton,row.dongfeng)+'<td class="num nc-red">-'+fmt(values[8])+'</td>'+values.slice(1,8).map((value,i)=>cell(value,i+1)).join('')+'</tr>').join('');
+ const body=ordered.map(({row,values})=>'<tr data-closing-id="'+esc(row.id)+'"><td>'+esc(row.name)+'</td>'+salesCell(values[0],row.foton,row.dongfeng)+'<td class="num nc-red">'+ncLabel(values[8])+'</td>'+values.slice(1,8).map((value,i)=>cell(value,i+1)).join('')+'</tr>').join('');
  const totals=Array.from({length:9},(_,column)=>{const items=rows.map(row=>values(row)[column]);const available=items;return available.length&&available.every(finite)?available.reduce((a,b)=>a+b,0):null});
  const dates=[...new Set(rows.map(row=>row.forum?.precurse_snapshot_date).filter(Boolean))];
- return '<section class="section own-closing" aria-label="Seguimiento de sucursales"><div class="section-head"><h2>Tiendas Propias · Seguimiento comercial</h2><div class="muted">Brecha = Total − Meta</div></div><div class="table-wrap"><table class="table"><thead><tr><th scope="col">Sucursal</th>'+['Ventas (F/D)','Nota de Crédito','Proyección','Enviado no facturado','Total','Meta','Brecha ↑','Cotizaciones','Precursadas'].map((label,column)=>'<th scope="col" class="num"'+(column===5?' aria-sort="ascending"':'')+'>'+label+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody><tfoot><tr><th scope="row">TOTAL</th>'+salesCell(totals[0],rows.reduce((n,row)=>n+(row.foton||0),0),rows.reduce((n,row)=>n+(row.dongfeng||0),0))+'<td class="num nc-red">-'+fmt(totals[8])+'</td>'+totals.slice(1,8).map((value,i)=>cell(value,i+1)).join('')+'</tr></tfoot></table></div>'+ownStoreMobile(rows,ordered,totals)+(dates.length?'<div class="data-note">Precursadas · snapshot '+esc(dates.map(dateLabel).join(', '))+'</div>':'')+'</section>';
+ return '<section class="section own-closing" aria-label="Seguimiento de sucursales"><div class="section-head"><h2>Tiendas Propias · Seguimiento comercial</h2><div class="muted">Brecha = Total − Meta</div></div><div class="table-wrap"><table class="table"><thead><tr><th scope="col">Sucursal</th>'+['Ventas (F/D)','Nota de Crédito','Proyección','Enviado no facturado','Total','Meta','Brecha ↑','Cotizaciones','Precursadas'].map((label,column)=>'<th scope="col" class="num"'+(column===5?' aria-sort="ascending"':'')+'>'+label+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody><tfoot><tr><th scope="row">TOTAL</th>'+salesCell(totals[0],rows.reduce((n,row)=>n+(row.foton||0),0),rows.reduce((n,row)=>n+(row.dongfeng||0),0))+'<td class="num nc-red">'+ncLabel(totals[8])+'</td>'+totals.slice(1,8).map((value,i)=>cell(value,i+1)).join('')+'</tr></tfoot></table></div>'+ownStoreMobile(rows,ordered,totals)+(dates.length?'<div class="data-note">Precursadas · snapshot '+esc(dates.map(dateLabel).join(', '))+'</div>':'')+'</section>';
 }
 function closingTable(rows,isStore,period){
  if(isStore)return ownStoreTable(rows,period);
@@ -82,8 +81,9 @@ function renderClosing(){
  const slot=$('#closingTables');if(!slot)return;
  const data=closingSnapshot,goals=goalsById(data?.period);
  $('#closingCards').innerHTML=hero('stores','Tiendas Propias',true)+hero('dealers','Dealers · Sell-in',false);
+ const creditNoteInfo=data?.credit_notes?.status==='AVAILABLE'?(data.credit_notes.outside_catalog_units>0?'NC fuera del catálogo visible: '+fmt(data.credit_notes.outside_catalog_units)+'.':'NC del mes: ajuste manual actualizado al consultar, no modifica las ventas facturadas.'):'NC del mes no disponibles; total y brecha sin ajuste.';
  const unmatched=[...goals.keys()].filter(id=>!data?.stores?.some(row=>String(row.id)===id)).map(storeName);
- slot.innerHTML='<div class="message'+(closingError?' error':'')+'" role="status" aria-live="polite">'+esc(closingMessage)+'</div>'+(data?'<div class="data-note">Ventas del período '+esc(data.period)+' · corte '+esc(dateLabel(data.cutoff_date))+'. Acumulado base hasta '+esc(dateLabel(data.monday_date))+'.</div>'+closingTable(data.stores,true,data.period)+closingTable(data.dealers,false,data.period)+(unmatched.length?'<p class="data-note">Metas sin correspondencia única en el catálogo: '+esc(unmatched.join(', '))+'.</p>':''):'');
+ slot.innerHTML='<div class="message'+(closingError?' error':'')+'" role="status" aria-live="polite">'+esc(closingMessage)+'</div>'+(data?'<div class="data-note">Ventas del período '+esc(data.period)+' · corte '+esc(dateLabel(data.cutoff_date))+'. Acumulado base hasta '+esc(dateLabel(data.monday_date))+'.</div>'+closingTable(data.stores,true,data.period)+'<p class="data-note">'+esc(creditNoteInfo)+'</p>'+closingTable(data.dealers,false,data.period)+(unmatched.length?'<p class="data-note">Metas sin correspondencia única en el catálogo: '+esc(unmatched.join(', '))+'.</p>':''):'');
 }
 async function loadClosing(input,refresh=false){
  const request=++closingRequest;closingMessage='Consultando ventas diarias…';closingError=false;renderClosing();
@@ -155,10 +155,10 @@ function hero(channel,title,isStore){
  const curve=days.map((day,i)=>{accumulated=finite(accumulated)&&finite(day.value)?accumulated+day.value:null;return {label:day.label,value:accumulated}});
  const additions=isStore?'<div class="closing-brands"><span>FORUM · Cotizaciones: <strong>'+fmt(summary?.forum?.cotizaciones)+'</strong></span><span>Precursadas: <strong>'+fmt(summary?.forum?.precursadas)+'</strong></span></div>'+(summary?.forum?.precurse_snapshot_date?'<div class="data-note">Precursadas · snapshot '+esc(dateLabel(summary.forum.precurse_snapshot_date))+'</div>':''):'';
  const metrics=[['Ventas',summary?.total],['Meta',meta],['Brecha',finite(summary?.total)&&finite(meta)?summary.total-meta:null]];
- const nc=isStore&&data?.period==='2026-10'?9:0;
- const storeValues=[summary?.total,summary?.projected_units,summary?.sent_not_invoiced_units,finite(summary?.expected_total)?summary.expected_total-nc:null];
+ const nc=isStore&&data?.credit_notes?.status==='AVAILABLE'&&data.credit_notes.period===data.period?data.credit_notes.total:null;
+ const storeValues=[summary?.total,summary?.projected_units,summary?.sent_not_invoiced_units,finite(summary?.expected_total)?summary.expected_total-(nc??0):null];
  const progressReady=finite(meta)&&meta>0&&storeValues.slice(0,3).every(value=>finite(value)&&value>=0);
- const storeHeading=isStore?'<div class="store-progress"><div class="store-progress-heading"><div><div class="muted">Ventas facturadas</div><div class="hero-value">'+fmt(summary?.total)+'</div></div><div class="muted">Meta <strong>'+fmt(meta)+'</strong> VIN</div></div>'+(progressReady?'<div class="store-progress-track" role="img" aria-label="'+esc('Ventas facturadas '+fmt(summary.total)+' de una meta de '+fmt(meta)+'. Proyección '+fmt(summary.projected_units)+'. Enviado no facturado '+fmt(summary.sent_not_invoiced_units)+'.')+'">'+storeValues.slice(0,3).map((value,i)=>'<span class="store-progress-'+['sales','projected','sent'][i]+'" style="width:'+Math.min(100,value/meta*100)+'%"></span>').join('')+'</div>':'<div class="data-note">Progreso: '+NA+'</div>')+'<div class="store-progress-metrics">'+['Ventas','NC','Proyección','Enviado no facturado','Esperado'].map((label,i)=>'<span class="'+(i===1?'nc-red':'')+'">'+([0,2,3].includes(i)?'<i class="store-progress-'+({0:'sales',2:'projected',3:'sent'}[i])+'" aria-hidden="true"></i>':'')+label+'<strong>'+(i===1?'-'+fmt(nc):fmt(storeValues[[0,0,1,2,3][i]]))+'</strong></span>').join('')+'</div></div>':'';
+ const storeHeading=isStore?'<div class="store-progress"><div class="store-progress-heading"><div><div class="muted">Ventas facturadas</div><div class="hero-value">'+fmt(summary?.total)+'</div></div><div class="muted">Meta <strong>'+fmt(meta)+'</strong> VIN</div></div>'+(progressReady?'<div class="store-progress-track" role="img" aria-label="'+esc('Ventas facturadas '+fmt(summary.total)+' de una meta de '+fmt(meta)+'. Proyección '+fmt(summary.projected_units)+'. Enviado no facturado '+fmt(summary.sent_not_invoiced_units)+'.')+'">'+storeValues.slice(0,3).map((value,i)=>'<span class="store-progress-'+['sales','projected','sent'][i]+'" style="width:'+Math.min(100,value/meta*100)+'%"></span>').join('')+'</div>':'<div class="data-note">Progreso: '+NA+'</div>')+'<div class="store-progress-metrics">'+['Ventas','NC','Proyección','Enviado no facturado','Esperado'].map((label,i)=>'<span class="'+(i===1?'nc-red':'')+'">'+([0,2,3].includes(i)?'<i class="store-progress-'+({0:'sales',2:'projected',3:'sent'}[i])+'" aria-hidden="true"></i>':'')+label+'<strong>'+(i===1?ncLabel(nc):fmt(storeValues[[0,0,1,2,3][i]]))+'</strong></span>').join('')+'</div></div>':'';
 
  return '<article class="hero" data-closing-card="'+channel+'"><div class="hero-label">'+title+'</div>'+(isStore?storeHeading:'<div class="closing-kpis">'+metrics.map(([label,value])=>'<div><span>'+label+'</span><strong>'+fmt(value)+'</strong></div>').join('')+'</div>')+additions+'<div class="closing-brands"><span>Foton: <strong>'+fmt(summary?.foton)+'</strong></span><span>Dongfeng: <strong>'+fmt(summary?.dongfeng)+'</strong></span></div>'+productDetail(channel)+(summary?.unidentified>0?'<div class="data-note">Sin marca identificada: '+fmt(summary.unidentified)+' VIN, incluidos en Ventas.</div>':'')+'<div class="data-note">'+(data?'Período '+esc(data.period)+' · corte '+esc(dateLabel(data.cutoff_date)):'Sin ventas diarias disponibles')+'</div><div class="trend-title">Evolución acumulada · VIN</div>'+spark(curve,'Evolución acumulada de ventas').replaceAll('N/D',NA)+(isStore?'':'<div class="table-wrap daily-table"><table class="table"><thead><tr>'+days.map(day=>'<th scope="col">'+day.label+'</th>').join('')+'</tr></thead><tbody><tr>'+days.map(day=>'<td class="num">'+fmt(day.value)+'</td>').join('')+'</tr></tbody></table></div>')+'</article>';
 }
