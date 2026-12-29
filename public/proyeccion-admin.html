@@ -541,8 +541,11 @@ $('#nextExpected').textContent=`Potencial al ${sd(nc?.cutoff_date)} · ${c.mtd_u
 nextDay.setUTCDate(nextDay.getUTCDate()-1);
 const nextDayCut=nextDay.toISOString().slice(0,10);
 const validNextPrior=nextPrior.length===4&&nextPrior.every((v,i)=>v.label==='M-'+(4-i)&&Number(v.mtd_units)>=0&&Number(String(v.cutoff_date).slice(8,10))===nextDay.getUTCDate());
-$('#nextTrendTitle').textContent='4 meses anteriores · acumulado al día '+nextDay.getUTCDate()+' (próximo corte)';
-if(validNextPrior){
+const sameClosingMonth=nextDayCut.slice(0,7)===c.month;
+$('#nextTrendTitle').textContent=sameClosingMonth?'4 meses anteriores · acumulado al día '+nextDay.getUTCDate()+' (próximo corte)':'Comparación del próximo corte';
+if(!sameClosingMonth){
+$('#nextTrend').textContent='La semana cruza de mes. El potencial combina períodos y no se compara con el acumulado mensual histórico.';
+}else if(validNextPrior){
 const nextSeries=nextPrior;
 const nextAvg=nextPrior.reduce((sum,v)=>sum+Number(v.mtd_units),0)/4;
 $('#nextTrend').innerHTML=spark(nextSeries,'mtd_units',nextAvg?(total-nextAvg)/nextAvg:0);
