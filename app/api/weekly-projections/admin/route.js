@@ -228,7 +228,8 @@ export async function GET(request, context) {
     const previousCut=normalizeDate(previousCutRows[0]?.week_start);
     const projections=await sql`
       SELECT p.projection_id::text, p.week_start::text, p.sucursal_id::text, s.nombre_canonico sucursal,
-        p.persona_id::text, pe.nombre_canonico vendedor, p.modelo_id::text,
+        p.persona_id::text, pe.nombre_canonico vendedor, p.modelo_id::text, m.marca_id::text, m.familia,
+        coalesce(ma.nombre_canonico,'Sin marca') product_marca, coalesce(m.nombre_canonico,'Sin modelo') product_modelo,
         coalesce(ma.nombre_canonico,p.source_brand_raw,'Sin marca') marca,
         coalesce(m.nombre_canonico,p.source_model_raw,'Sin modelo') modelo,
         p.projected_units, p.expected_close_date::text, p.crm_opportunity_id
@@ -243,7 +244,7 @@ export async function GET(request, context) {
     const sentNotInvoiced=await sql`
       SELECT x.sent_not_invoiced_id::text, x.sucursal_id::text, s.nombre_canonico sucursal,
         x.persona_id::text, coalesce(pe.nombre_canonico,wps.nombre,'Sin vendedor') vendedor,
-        x.units, coalesce(ma.nombre_canonico,'Sin marca') marca,
+        x.units, x.modelo_id::text, m.marca_id::text, m.familia, coalesce(ma.nombre_canonico,'Sin marca') marca,
         coalesce(m.nombre_canonico,'Sin modelo') modelo
       FROM sales_sent_not_invoiced x
       LEFT JOIN sucursales_master s ON s.sucursal_id=x.sucursal_id

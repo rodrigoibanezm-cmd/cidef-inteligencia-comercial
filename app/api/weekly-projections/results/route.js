@@ -695,6 +695,29 @@ async function financeFromCertifiedSales(admin, salesRefresh, scopeIds, cutoffDa
   return company;
 }
 
+// Build the breakdown from the same captured operational rows as summary.
+// Projections can change while SALES/CRM loads; a later database read is not the same snapshot.
+function productBreakdownFromAdmin(admin) {
+  const grouped = new Map();
+  for (const [kind, rows, unitsField] of [
+    ['PROJECTION', admin.projections, 'projected_units'],
+    ['SENT_NOT_INVOICED', admin.sent_not_invoiced, 'units'],
+  ]) {
+    if (!Array.isArray(rows)) throw Error('INCOMPLETE_PRODUCT_BREAKDOWN_INPUT: '+kind);
+    for (const row of rows) {
+      const units = Number(row[unitsField]);
+      if (!Number.isSafeInteger(units) || units<0) throw Error('INVALID_PRODUCT_BREAKDOWN_UNITS');
+      const item = { kind, sucursal_id:String(row.sucursal_id), modelo_id:String(row.modelo_id??null),
+        marca_id:String(row.marca_id??null), marca:row.product_marca??row.marca??'Sin marca',
+        modelo:row.product_modelo??row.modelo??'Sin modelo', familia:row.familia??null };
+      const key=JSON.stringify(item), prior=grouped.get(key);
+      if(prior) prior.units+=units; else grouped.set(key,{...item,units});
+    }
+  }
+  return [...grouped.values()].sort((a,b)=>a.sucursal_id.localeCompare(b.sucursal_id,'es',{numeric:true})||
+    a.kind.localeCompare(b.kind)||a.marca.localeCompare(b.marca)||a.modelo.localeCompare(b.modelo));
+}
+
 async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
     const branches = await timed('branches', () => call(getBranches, `${origin}/api/weekly-projections/sucursales`));
     if (!Array.isArray(branches.sucursales) || !branches.sucursales.length) throw new Error('No se recibieron tiendas para calcular los resultados');
@@ -755,34 +778,7 @@ async function performRefresh(weekStart, cutoffDate, origin, job, env, timed) {
       precurse: Number(precurseStoreMembers.get(String(store.sucursal_id))?.value || 0),
     }));
 
-    // Persist a compact model/family breakdown alongside the existing snapshot.
-    // The detailed live projection and pending-shipment endpoints remain unchanged.
-    const productRows = await timed('product_breakdown_query', () => db().query(`
-      SELECT kind, sucursal_id::text, modelo_id::text, marca_id::text, marca, modelo, familia,
-             SUM(units)::bigint AS units
-      FROM (
-        SELECT 'PROJECTION' AS kind, p.sucursal_id, p.modelo_id, m.marca_id,
-               COALESCE(ma.nombre_canonico, 'Sin marca') AS marca, COALESCE(m.nombre_canonico, 'Sin modelo') AS modelo, m.familia,
-               p.projected_units AS units
-        FROM weekly_sales_projection p
-        LEFT JOIN modelos_master_v01 m ON m.modelo_id=p.modelo_id
-        LEFT JOIN marcas_master_v01 ma ON ma.marca_id=m.marca_id
-        WHERE p.week_start=$1::date
-        UNION ALL
-        SELECT 'SENT_NOT_INVOICED', x.sucursal_id, x.modelo_id, m.marca_id,
-               COALESCE(ma.nombre_canonico, 'Sin marca'), COALESCE(m.nombre_canonico, 'Sin modelo'), m.familia, x.units
-        FROM sales_sent_not_invoiced x
-        LEFT JOIN modelos_master_v01 m ON m.modelo_id=x.modelo_id
-        LEFT JOIN marcas_master_v01 ma ON ma.marca_id=m.marca_id
-        WHERE x.status='PENDING'
-          AND COALESCE(x.week_start, date_trunc('week', x.sent_at AT TIME ZONE 'America/Santiago')::date)=$1::date
-      ) detail
-      GROUP BY kind,sucursal_id,modelo_id,marca_id,marca,modelo,familia
-      ORDER BY sucursal_id,kind,marca,modelo
-    `, [weekStart]));
-    const breakdown = productRows.map(row => ({ kind: row.kind, sucursal_id: String(row.sucursal_id),
-      modelo_id: String(row.modelo_id), marca_id: String(row.marca_id), marca: row.marca,
-      modelo: row.modelo, familia: row.familia, units: Number(row.units) }));
+    const breakdown = await timed('product_breakdown_reuse', () => productBreakdownFromAdmin(companyAdmin));
     const byStoreBreakdown = storeId => breakdown.filter(row => row.sucursal_id === storeId);
     const expectedProjection = Number(companyAdmin.summary?.total_units);
     const expectedSent = Number(companyAdmin.summary?.sent_not_invoiced_units);
